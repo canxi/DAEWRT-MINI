@@ -79,6 +79,8 @@ if [ "$MESH_NODE" = "1" ]; then
 # 哑节点角色：本机不提供 DHCP，网关/DNS 指向主路由 192.168.68.1
 uci -q set dhcp.lan.ignore='1'
 uci -q set network.lan.gateway='192.168.68.1'
+# del_list 先清再加，保证保留配置刷机重跑 uci-defaults 时 dns 列表不重复追加
+uci -q del_list network.lan.dns='192.168.68.1'
 uci -q add_list network.lan.dns='192.168.68.1'
 uci -q commit dhcp
 uci -q commit network
