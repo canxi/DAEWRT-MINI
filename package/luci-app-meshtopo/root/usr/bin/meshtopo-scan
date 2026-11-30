@@ -137,24 +137,19 @@ awk '{print $1}' "$USTEER_CACHE" >> "$GW_CAND"  # 首列即远端节点 IP
 cat "$GW_NODE_IPS" >> "$GW_CAND"
 sort -u "$GW_CAND" -o "$GW_CAND"
 
-# 后台常驻 tcpdump 只抓 ARP 广播帧,持续积累观测窗口;
-# 超限则杀掉重启截断(直接 mv 会留下 tcpdump 持有的旧 inode,必须杀进程后清)
+# 后台常驻 tcpdump 只抓 ARP 广播帧,持续积累观测窗口。
+# -p 关混杂模式:ARP 是广播帧天然可达所有主机,不开混杂可避免全量单播帧
+# 进入内核 BPF 过滤(大流量时省 CPU 中断,也不干扰 NSS offload 路径);
+# -c 400 抓满自动退出,下轮扫描重启即完成窗口截断,无需 kill。
 GW_RAW=/tmp/meshtopo.arp
 GW_PIDF=/tmp/meshtopo.arp.pid
 if command -v tcpdump >/dev/null 2>&1; then
 	_gwpid=$(cat "$GW_PIDF" 2>/dev/null)
-	if kill -0 "$_gwpid" 2>/dev/null && grep -q tcpdump "/proc/$_gwpid/cmdline" 2>/dev/null; then
-		if [ "$(wc -l < "$GW_RAW" 2>/dev/null)" -gt 400 ]; then
-			kill "$_gwpid" 2>/dev/null
-		else
-			_gw_running=true
-		fi
-	fi
-	[ "$_gw_running" != "true" ] && {
+	if ! kill -0 "$_gwpid" 2>/dev/null || ! grep -q tcpdump "/proc/$_gwpid/cmdline" 2>/dev/null; then
 		: > "$GW_RAW"
-		tcpdump -i br-lan -nn -l arp > "$GW_RAW" 2>/dev/null &
+		tcpdump -i br-lan -nn -l -p -c 400 arp > "$GW_RAW" 2>/dev/null &
 		echo $! > "$GW_PIDF"
-	}
+	fi
 fi
 
 # 解析 who-has/tell,过滤网关候选外的目标,每设备保留计数最高的目标
