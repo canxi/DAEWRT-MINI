@@ -77,7 +77,13 @@ return view.extend({
 	},
 
 	sigText: function(c) {
-		return c.signal ? ('%sdBm'.format(c.signal)) : '有线/未知';
+		if (c.signal)
+			return _('无线') + ' · %sdBm'.format(c.signal);
+		return _('有线');
+	},
+
+	gwText: function(c) {
+		return c.gw ? ' · ' + _('网关') + ' ' + c.gw : '';
 	},
 
 	nodeCapClass: function(n) {
@@ -114,10 +120,11 @@ return view.extend({
 
 		var rows = (list || []).map(function(c) {
 			var label = c.ip ? '%s（%s）'.format(c.name || c.ip, c.ip) : (c.name || c.ip);
+			var status = self.sigText(c) + self.gwText(c);
 
 			return E('div', { 'class': 'mt-drow' }, [
 				E('span', {}, label),
-				E('span', { 'class': 'mt-sig' }, self.sigText(c))
+				E('span', { 'class': 'mt-sig' }, status)
 			]);
 		});
 
@@ -232,6 +239,8 @@ return view.extend({
 		if (self.openNode == null)
 			hints.push(_('点击卡片可查看该节点下的客户端明细'));
 
+		hints.push(_('设备网关取自 ARP 广播观测（who-has），未观测到时不显示'));
+
 		wrap.appendChild(E('div', { 'class': 'mt-hint' }, hints.join(' · ')));
 
 		return wrap;
@@ -259,7 +268,7 @@ return view.extend({
 		var container = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Mesh 组网拓扑')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('以主路由为根的实时组网状态，每 5 秒刷新；点击卡片查看客户端明细，胶囊标注回程方式与信号')),
+				_('以主路由为根的实时组网状态，每 5 秒刷新；点击卡片查看客户端明细，胶囊标注回程方式与信号，明细标注无线/有线与观测到的真实网关')),
 			E('div', { 'id': 'meshtopo-wrap' })
 		]);
 

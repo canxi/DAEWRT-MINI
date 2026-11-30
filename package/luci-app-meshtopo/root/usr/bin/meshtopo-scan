@@ -8,7 +8,11 @@
 # 客户端明细(点击卡片展开):
 #   MAC<->IP/主机名  /tmp/dhcp.leases(主路由有) + /proc/net/arp
 #   节点归属/信号    ubus usteer get_client_info(按 MAC,远端节点键名带 "<IP>#" 前缀)
-#   无 usteer 记录的归入"其他"(有线或离线)
+#   无线/有线        有 usteer 记录=无线(带信号);无记录=有线
+#   真实网关         tcpdump 抓 ARP 广播帧 "who-has <网关> tell <设备IP>",
+#                    目标限定网关候选(本机/主路由/meshtopo节点/usteer远端),
+#                    每台设备取观测窗口内请求数最多的目标(旁路由 gw≠dns 时
+#                    设备对两者都 ARP,以高频的网关为准);tcpdump 缺失则降级不显示
 #
 # 其余数据源:
 #   外网状态  ubus network.interface.wan + 实际 ping
@@ -112,6 +116,65 @@ else
 	MAIN_JSON="{\"ip\":\"$MAIN_IP\",\"name\":\"主路由\",\"clients\":$MAIN_CLIENTS,\"online\":$MAIN_UP,\"is_self\":false}"
 fi
 
+# ---------- 真实网关观测(ARP 广播帧) ----------
+# 设备的网关配置存在设备自己身上,路由器侧唯一可信的间接证据是 ARP 请求:
+# "who-has <网关> tell <设备IP>" 是广播帧,整个桥接域(含 mesh)都可见。
+# 目标限定为网关候选(本机/主路由/meshtopo 节点/usteer 远端),排除普通 LAN
+# 主机互访的 ARP;每台设备取窗口内请求数最多的目标为真实网关。
+# 网关指向候选之外的设备(如未收录的第三方路由)观测不到,显示为空。
+config_load meshtopo
+
+GW_NODE_IPS=$(mktemp)
+gw_node_ip_cb() {
+	config_get _ip "$1" ip ""
+	[ -n "$_ip" ] && echo "$_ip" >> "$GW_NODE_IPS"
+}
+config_foreach gw_node_ip_cb node
+
+GW_CAND=$(mktemp)
+for _ip in "$SELF_IP" "$MAIN_IP"; do [ -n "$_ip" ] && echo "$_ip" >> "$GW_CAND"; done
+awk '{print $1}' "$USTEER_CACHE" >> "$GW_CAND"  # 首列即远端节点 IP
+cat "$GW_NODE_IPS" >> "$GW_CAND"
+sort -u "$GW_CAND" -o "$GW_CAND"
+
+# 后台常驻 tcpdump 只抓 ARP 广播帧,持续积累观测窗口;
+# 超限则杀掉重启截断(直接 mv 会留下 tcpdump 持有的旧 inode,必须杀进程后清)
+GW_RAW=/tmp/meshtopo.arp
+GW_PIDF=/tmp/meshtopo.arp.pid
+if command -v tcpdump >/dev/null 2>&1; then
+	_gwpid=$(cat "$GW_PIDF" 2>/dev/null)
+	if kill -0 "$_gwpid" 2>/dev/null && grep -q tcpdump "/proc/$_gwpid/cmdline" 2>/dev/null; then
+		if [ "$(wc -l < "$GW_RAW" 2>/dev/null)" -gt 400 ]; then
+			kill "$_gwpid" 2>/dev/null
+		else
+			_gw_running=true
+		fi
+	fi
+	[ "$_gw_running" != "true" ] && {
+		: > "$GW_RAW"
+		tcpdump -i br-lan -nn -l arp > "$GW_RAW" 2>/dev/null &
+		echo $! > "$GW_PIDF"
+	}
+fi
+
+# 解析 who-has/tell,过滤网关候选外的目标,每设备保留计数最高的目标
+GW_CACHE=$(mktemp)
+if [ -s "$GW_RAW" ]; then
+	awk -v cand="$(tr '\n' ' ' < "$GW_CAND")" '
+		/who-has/ && /tell/ {
+			t = ""; s = ""
+			if (match($0, /who-has [0-9.]+/)) t = substr($0, RSTART + 8, RLENGTH - 8)
+			if (match($0, /tell [0-9.]+/)) s = substr($0, RSTART + 5, RLENGTH - 5)
+			# t==s 为 gratuitous ARP,跳过
+			if (t != "" && s != "" && t != s && index(" " cand " ", " " t " ")) {
+				cnt[s FS t]++
+				if (!(s in best) || cnt[s FS t] > cnt[s FS best[s]]) best[s] = t
+			}
+		}
+		END { for (d in best) print d, best[d] }
+	' "$GW_RAW" > "$GW_CACHE"
+fi
+
 # ---------- 客户端明细: leases + arp + 本机hostapd -> MAC/IP/主机名; get_client_info -> 节点归属/信号 ----------
 CLIENT_TMP=$(mktemp)
 
@@ -180,19 +243,30 @@ while read -r _mac _cip _chost; do
 	printf '%s|%s|%s|%s|%s\n' "${owner:-none}" "${nsig:-none}" "${_cip:-}" "${_chost:-}" "$_mac" >> "$ATTR_TMP"
 done < "$CLIENT_TMP"
 
+# 附加观测到的真实网关(第 6 列,无 ARP 观测记录则为空)
+if [ -s "$GW_CACHE" ]; then
+	awk -F'|' '
+		NR == FNR { gw[$1] = $2; next }
+		{
+			g = ($3 in gw) ? gw[$3] : ""
+			print $0 "|" g
+		}
+	' "$GW_CACHE" "$ATTR_TMP" > "${ATTR_TMP}.gw" && mv -f "${ATTR_TMP}.gw" "$ATTR_TMP"
+fi
+
 detail_json() { # $1=归属IP(空=未归属)
 	awk -F'|' -v own="$1" '
 		BEGIN { printf "["; n = 0 }
 		NR == FNR { if ($1 != "none") seen[$3] = 1; next }
 		$1 == (own == "" ? "none" : own) {
 			if (own == "" && seen[$3]) next
-			sig = $2; ip = $3; name = $4; mac = $5
+			sig = $2; ip = $3; name = $4; mac = $5; gw = $6
 			if (sig == "none") sig = ""
 			if (name == "" || name == "*") name = ip
 			if (name == "") name = mac
 			if (n > 0) printf ","
 			gsub(/[\\"]/, "", name)
-			printf "{\"name\":\"%s\",\"ip\":\"%s\",\"signal\":\"%s\"}", name, ip, sig
+			printf "{\"name\":\"%s\",\"ip\":\"%s\",\"signal\":\"%s\",\"gw\":\"%s\"}", name, ip, sig, gw
 			n++
 		}
 		END { printf "]" }
@@ -246,14 +320,23 @@ node_cb() {
 
 	mac="$pinned"
 	[ -z "$mac" ] && mac=$(map_lookup "$ip")
-	[ -z "$mac" ] && [ -n "$MESH_IFS" ] && mac=$(probe_peer "$ip")
 
 	link=down
 	signal=""
-	if [ -n "$mac" ] && [ "$(peer_field "$mac" 1)" = "$mac" ]; then
-		link=mesh
-		signal=$(peer_field "$mac" 3)
-		map_store "$ip" "$mac"
+	if [ -n "$MESH_IFS" ]; then
+		# 每轮都做 ping 脉冲验证,不沿用 MAP 缓存的旧 mesh MAC:
+		# 哑节点网线+802.11s 双链路并存时,流量实际走有线(L3 路由 metric 更优),
+		# mesh 口无增量 → 判"有线";纯无线回程时 ping 走 mesh 口 → 判"无线"。
+		# 旧逻辑只在 MAP 无记录时探测,导致改插网线的哑节点永远显示"无线回程"
+		live_mac=$(probe_peer "$ip")
+		if [ -n "$live_mac" ]; then
+			link=mesh
+			mac=$live_mac
+			signal=$(peer_field "$mac" 3)
+			map_store "$ip" "$mac"
+		elif ping -c 1 -W 1 "$ip" >/dev/null 2>&1; then
+			link=wire
+		fi
 	elif ping -c 1 -W 1 "$ip" >/dev/null 2>&1; then
 		link=wire
 	fi
@@ -267,7 +350,6 @@ node_cb() {
 	NODES_JSON="$NODES_JSON{\"ip\":\"$ip\",\"label\":\"$(json_escape "$label")\",\"link\":\"$link\",\"signal\":\"$(json_escape "$signal")\",\"clients\":$nclients,\"detail\":$detail}"
 }
 
-config_load meshtopo
 config_foreach node_cb node
 
 # 子节点视角:自身也作为子节点卡(排最后)
@@ -280,7 +362,7 @@ fi
 # 未归属(有线/离线)设备
 OTHERS_JSON=$(detail_json "")
 
-rm -f "$PEERS_NOW" "$USTEER_CACHE" "$CLIENT_TMP" "$ATTR_TMP"
+rm -f "$PEERS_NOW" "$USTEER_CACHE" "$CLIENT_TMP" "$ATTR_TMP" "$GW_NODE_IPS" "$GW_CAND" "$GW_CACHE"
 
 printf '{"internet":%s,"main":%s,"others":%s,"nodes":[%s]}\n' \
 	"$NET_UP" "$MAIN_JSON" "$OTHERS_JSON" "$NODES_JSON"
