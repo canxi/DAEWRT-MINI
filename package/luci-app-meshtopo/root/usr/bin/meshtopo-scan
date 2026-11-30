@@ -168,7 +168,7 @@ if [ -s "$GW_RAW" ]; then
 				if (!(s in best) || cnt[s FS t] > cnt[s FS best[s]]) best[s] = t
 			}
 		}
-		END { for (d in best) print d, best[d] }
+		END { for (d in best) print d "|" best[d] }
 	' "$GW_RAW" > "$GW_CACHE"
 fi
 
