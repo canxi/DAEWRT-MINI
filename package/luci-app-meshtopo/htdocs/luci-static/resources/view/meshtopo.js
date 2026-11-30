@@ -63,7 +63,12 @@ return view.extend({
 	scan: function() {
 		return fs.exec('/usr/bin/meshtopo-scan').then(function(res) {
 			try {
-				return (res && res.stdout) ? JSON.parse(res.stdout) : null;
+				/* 防御:脚本任何杂散 stdout 都会让整体 JSON.parse 失败,
+				 * 截取首个 '{' 起的载荷再解析 */
+				var out = (res && res.stdout) || '';
+				var pos = out.indexOf('{');
+
+				return pos >= 0 ? JSON.parse(out.substring(pos)) : null;
 			} catch (e) {
 				return null;
 			}

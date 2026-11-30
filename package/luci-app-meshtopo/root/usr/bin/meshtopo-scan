@@ -135,7 +135,9 @@ GW_CAND=$(mktemp)
 for _ip in "$SELF_IP" "$MAIN_IP"; do [ -n "$_ip" ] && echo "$_ip" >> "$GW_CAND"; done
 awk '{print $1}' "$USTEER_CACHE" >> "$GW_CAND"  # 首列即远端节点 IP
 cat "$GW_NODE_IPS" >> "$GW_CAND"
-sort -u "$GW_CAND" -o "$GW_CAND"
+# 注意:部分固件的 busybox sort 不支持 -o 原地写回(实测会静默改打 stdout,
+# 污染 JSON 输出导致前端解析失败),必须用临时文件+mv 实现 in-place 去重
+sort -u "$GW_CAND" > "${GW_CAND}.s" && mv -f "${GW_CAND}.s" "$GW_CAND"
 
 # 后台常驻 tcpdump 只抓 ARP 广播帧,持续积累观测窗口。
 # -p 关混杂模式:ARP 是广播帧天然可达所有主机,不开混杂可避免全量单播帧
