@@ -36,12 +36,14 @@ var css = '' +
 	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:1;margin:0 8px}' +
 	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:18px}' +
 	'.mt-conn{position:relative;width:100%;height:18px}' +
-	'.mt-conn .stub{position:absolute;left:50%;top:0;width:2px;height:18px;background:#cfd6e0}' +
-	'.mt-conn .bar{position:absolute;left:25%;width:50%;top:17px;height:2px;background:#cfd6e0}' +
-	'.mt-rootconn{position:relative;width:min(560px,92%);height:18px}' +
-	'.mt-rootconn .up{position:absolute;left:50%;top:0;width:2px;height:18px;background:#cfd6e0}' +
-	'.mt-rootconn .bar{position:absolute;top:17px;height:2px;background:#cfd6e0}' +
-	'.mt-rootconn .down{position:absolute;top:17px;width:2px;height:18px;background:#cfd6e0}' +
+	'.mt-conn .stub{position:absolute;left:50%;top:0;width:3px;height:18px;background:#7d8da3;border-radius:2px}' +
+	'.mt-conn .bar{position:absolute;left:25%;width:50%;top:17px;height:3px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn{position:relative;width:min(560px,92%);height:24px}' +
+	'.mt-rootconn .up{position:absolute;left:50%;top:0;width:3px;height:24px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .bar{position:absolute;top:23px;height:3px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .down{position:absolute;top:23px;width:3px;height:16px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .down:after{content:"";position:absolute;bottom:-6px;left:-5px;' +
+		'border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid #7d8da3}' +
 	'.mt-detail{width:min(620px,94%);margin:18px auto 0;background:#fff;border:1px solid #e3e8ee;' +
 		'border-radius:10px;padding:10px 14px;box-shadow:0 2px 8px rgba(30,40,60,.08)}' +
 	'.mt-dtitle{font-size:13px;font-weight:600;border-bottom:1px dashed #e3e8ee;padding-bottom:6px;margin-bottom:4px}' +
@@ -160,7 +162,6 @@ return view.extend({
 
 		var roots = children[d.main.ip] || [];
 		if (roots.length) {
-			wrap.appendChild(E('div', { 'class': 'mt-vline' }));
 			var conn = E('div', { 'class': 'mt-rootconn' }, [ E('div', { 'class': 'up' }) ]);
 			var left = (50 / roots.length).toFixed(2);
 			var width = ((roots.length - 1) * 100 / roots.length).toFixed(2);

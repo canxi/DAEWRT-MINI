@@ -36,6 +36,7 @@ MESH_MAC=""
 if [ -n "$MESH_IF" ]; then
 	MESH_MAC=$(ip -o link show "$MESH_IF" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="link/ether"){print $(i+1); exit}}')
 fi
+BR_MAC=$(ip -o link show br-lan 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="link/ether"){print $(i+1); exit}}')
 
 arp_mac() {
 	local m
@@ -121,11 +122,18 @@ GW_MAC=""
 [ -n "$GW" ] && GW_MAC=$(arp_mac "$GW")
 [ -n "$GW_MAC" ] && printf '%s\n' "$(lower "$GW_MAC")" >> "$SEEN"
 
-# 有线:桥接 FDB 实学端口,只收物理口(排除 mesh/wlan/桥自身)
+# 上联口 = 网关 MAC 的实学端口。该口上看到的都是别的节点/上游的终端,
+# 绝不能算作本节点的有线终端(否则每台节点都把全网的 MAC 报一遍)。
+UPLINK_PORT=""
+[ -n "$GW_MAC" ] && UPLINK_PORT=$(brctl showmacs br-lan 2>/dev/null |
+	awk -v m="$GW_MAC" '$3=="no" && tolower($2)==tolower(m){print $1; exit}')
+
+# 有线:桥接 FDB 实学端口,只收物理口;排除上联口/mesh/wlan/桥自身
 FDB_TMP=$(mktemp)
 brctl showmacs br-lan 2>/dev/null | awk 'NR>1 && $3=="no"{print $1 "|" $2}' > "$FDB_TMP"
 while IFS='|' read -r port mac; do
 	[ -n "$port" ] || continue
+	[ -n "$UPLINK_PORT" ] && [ "$port" = "$UPLINK_PORT" ] && continue
 	mac=$(lower "$mac")
 	ifname=$(port_ifname "$port")
 	case "$ifname" in
@@ -163,9 +171,9 @@ BSIG=""
 }
 
 TS=$(date +%s)
-printf '{"name":"%s","ip":"%s","role":"%s","parent":"%s","backhaul":"%s","signal":"%s","mesh_mac":"%s","clients":[%s],"ts":%s}\n' \
+printf '{"name":"%s","ip":"%s","role":"%s","parent":"%s","backhaul":"%s","signal":"%s","mesh_mac":"%s","br_mac":"%s","clients":[%s],"ts":%s}\n' \
 	"$(jesc "$NAME")" "$(jesc "$IP")" "$(jesc "$ROLE")" "$(jesc "$GW")" \
-	"$(jesc "$BACKHAUL")" "$(jesc "$BSIG")" "$(jesc "$MESH_MAC")" "$CLIENT_ENTRIES" "$TS"
+	"$(jesc "$BACKHAUL")" "$(jesc "$BSIG")" "$(jesc "$MESH_MAC")" "$(jesc "$BR_MAC")" "$CLIENT_ENTRIES" "$TS"
 
 rm -f "$SEEN"
 exit 0

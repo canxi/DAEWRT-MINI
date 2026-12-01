@@ -57,34 +57,75 @@ client_pairs() {
 	}'
 }
 
-detail_json() { # $1=节点 JSON
-	local json=$1 pairs mac sig link port lease name cip first=1 out=""
-	local seen=$(mktemp)
-	pairs=$(printf '%s' "$json" | client_pairs)
-	while IFS='|' read -r mac sig link port; do
-		[ -n "$mac" ] || continue
-		# 同一 MAC 可能同时在多个 FDB 端口出现,明细里只保留一条
-		grep -qi "^$mac$" "$seen" && continue
-		printf '%s\n' "$mac" >> "$seen"
-		# dnsmasq 租约格式: <expiry> <mac> <ip> <hostname> <clientid>,MAC 在第 2 列
-		lease=$(awk -v m="$mac" 'tolower($2)==tolower(m){print $3 "|" $4; exit}' "$LEASES" 2>/dev/null)
-		cip=""
-		name=""
-		if [ -n "$lease" ]; then
-			cip=${lease%%|*}
-			name=${lease#*|}
-		fi
-		[ "$name" = "*" ] && name=""
-		[ -z "$name" ] && name=$cip
-		[ -z "$name" ] && name=$mac
-		[ -z "$sig" ] && sig=""
-		[ "$first" -eq 0 ] && out="$out,"
-		out="$out{\"name\":\"$(jesc "$name")\",\"ip\":\"$(jesc "$cip")\",\"signal\":\"$(jesc "$sig")\",\"gw\":\"\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
-		first=0
-	done <<EOF
+OWNERS=$(mktemp)   # mac|owner|priority|entry-json,全局唯一归属表
+NODE_MACS=$(mktemp) # 各节点自身桥/MAC,不能当终端显示
+
+# 全局归属:无线上报优先于有线;同优先级时优先 Agent(主路由上看到的对端端口不算自己)
+build_owners() {
+	local f json ip owner mac sig link port prio old oldowner oldprio entry lease name cip tmp br mesh
+	# 先收集所有节点自身 MAC
+	for f in "$STATE_DIR"/*.json; do
+		[ -f "$f" ] || continue
+		json=$(cat "$f" 2>/dev/null)
+		ip=$(field "$json" ip)
+		[ -z "$ip" ] && continue
+		json=$(load_state "$ip") || continue
+		br=$(field "$json" br_mac)
+		mesh=$(field "$json" mesh_mac)
+		[ -n "$br" ] && printf '%s\n' "$br" >> "$NODE_MACS"
+		[ -n "$mesh" ] && printf '%s\n' "$mesh" >> "$NODE_MACS"
+	done
+	for f in "$STATE_DIR"/*.json; do
+		[ -f "$f" ] || continue
+		json=$(cat "$f" 2>/dev/null)
+		ip=$(field "$json" ip)
+		[ -z "$ip" ] && continue
+		json=$(load_state "$ip") || continue
+		owner=$ip
+		local pairs
+		pairs=$(printf '%s' "$json" | client_pairs)
+		while IFS='|' read -r mac sig link port; do
+			[ -n "$mac" ] || continue
+			grep -qi "^$mac$" "$NODE_MACS" && continue
+			prio=1
+			[ "$link" = "wireless" ] && prio=2
+			# dnsmasq 租约: <expiry> <mac> <ip> <hostname> <clientid>
+			lease=$(awk -v m="$mac" 'tolower($2)==tolower(m){print $3 "|" $4; exit}' "$LEASES" 2>/dev/null)
+			cip=""; name=""
+			if [ -n "$lease" ]; then
+				cip=${lease%%|*}; name=${lease#*|}
+			fi
+			[ "$name" = "*" ] && name=""
+			[ -z "$name" ] && name=$cip
+			[ -z "$name" ] && name=$mac
+			entry="{\"name\":\"$(jesc "$name")\",\"ip\":\"$(jesc "$cip")\",\"signal\":\"$(jesc "$sig")\",\"gw\":\"\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
+			old=$(awk -F'|' -v m="$mac" '$1==m{print $2 "|" $3; exit}' "$OWNERS" 2>/dev/null)
+			if [ -n "$old" ]; then
+				oldowner=${old%%|*}; oldprio=${old#*|}
+				if [ "$prio" -gt "$oldprio" ] || \
+				   { [ "$prio" -eq "$oldprio" ] && [ "$oldowner" = "$CONTROLLER" ] && [ "$owner" != "$CONTROLLER" ]; }; then
+					tmp=$(mktemp)
+					awk -F'|' -v m="$mac" '$1!=m' "$OWNERS" > "$tmp"
+					mv -f "$tmp" "$OWNERS"
+					printf '%s|%s|%s|%s\n' "$mac" "$owner" "$prio" "$entry" >> "$OWNERS"
+				fi
+			else
+				printf '%s|%s|%s|%s\n' "$mac" "$owner" "$prio" "$entry" >> "$OWNERS"
+			fi
+		done <<EOF
 $pairs
 EOF
-	rm -f "$seen"
+	done
+}
+
+detail_for() { # $1=owner ip
+	local owner=$1 first=1 out="" line mac entry
+	while IFS='|' read -r mac _owner _prio entry; do
+		[ "$_owner" = "$owner" ] || continue
+		[ "$first" -eq 0 ] && out="$out,"
+		out="$out$entry"
+		first=0
+	done < "$OWNERS"
 	printf '[%s]' "$out"
 }
 
@@ -101,7 +142,7 @@ node_json() { # $1=ip $2=label $3=state-json(空=离线)
 	parent=$(field "$json" parent)
 	backhaul=$(field "$json" backhaul)
 	sig=$(field "$json" signal)
-	detail=$(detail_json "$json")
+	detail=$(detail_for "$ip")
 	nclients=$(printf '%s' "$detail" | grep -o '"name"' | wc -l)
 	case "$backhaul" in
 		wireless) link=mesh ;;
@@ -119,13 +160,14 @@ NET_UP=false
 [ "$NET_UP" != "true" ] && ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && NET_UP=true
 
 config_load meshtopo
+build_owners
 
 MAIN_JSON=""
 main_state=$(load_state "$CONTROLLER")
 if [ -n "$main_state" ]; then
 	main_name=$(field "$main_state" name)
 	[ -z "$main_name" ] && main_name="主路由"
-	MAIN_DETAIL=$(detail_json "$main_state")
+	MAIN_DETAIL=$(detail_for "$CONTROLLER")
 	nclients=$(printf '%s' "$MAIN_DETAIL" | grep -o '"name"' | wc -l)
 	MAIN_JSON=$(printf '{"ip":"%s","name":"%s","clients":%s,"online":true,"is_self":true,"detail":%s}\n' \
 		"$(jesc "$CONTROLLER")" "$(jesc "$main_name")" "$nclients" "$MAIN_DETAIL")
@@ -165,7 +207,7 @@ for f in "$STATE_DIR"/*.json; do
 	NODES_JSON="$NODES_JSON${row%%
 }"
 done
-rm -f "$EMITTED"
+rm -f "$EMITTED" "$OWNERS" "$NODE_MACS"
 
 printf '{"internet":%s,"main":%s,"nodes":[%s],"others":[]}\n' \
 	"$NET_UP" "$MAIN_JSON" "$NODES_JSON"
