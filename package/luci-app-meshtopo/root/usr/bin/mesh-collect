@@ -79,11 +79,14 @@ add_client() {
 
 # 无线:usteer 优先(集群视角),hostapd 兜底
 extract_wireless() {
+	# usteer connected_clients / hostapd get_clients 里 MAC 是 JSON 对象的 key,
+	# 不是 "mac"/"address" 字段;必须匹配 key 才能在后面的 signal 行归属到它。
 	awk '
-		/"(address|mac)"[[:space:]]*:/ {
-			p = index($0, ":"); s = substr($0, p + 1)
-			gsub(/^[[:space:]]+|[[:space:],]*$/, "", s); gsub(/"/, "", s)
-			mac = tolower(s); next
+		/"[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]"[[:space:]]*:/ {
+			if (match($0, /"[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]"/)) {
+				mac = substr($0, RSTART + 1, RLENGTH - 2)
+				mac = tolower(mac); next
+			}
 		}
 		/"signal"[[:space:]]*:/ {
 			if (mac != "") {

@@ -66,12 +66,13 @@ detail_json() { # $1=节点 JSON
 		# 同一 MAC 可能同时在多个 FDB 端口出现,明细里只保留一条
 		grep -qi "^$mac$" "$seen" && continue
 		printf '%s\n' "$mac" >> "$seen"
-		lease=$(grep -i "^$mac " "$LEASES" 2>/dev/null | head -n 1)
+		# dnsmasq 租约格式: <expiry> <mac> <ip> <hostname> <clientid>,MAC 在第 2 列
+		lease=$(awk -v m="$mac" 'tolower($2)==tolower(m){print $3 "|" $4; exit}' "$LEASES" 2>/dev/null)
 		cip=""
 		name=""
 		if [ -n "$lease" ]; then
-			cip=$(printf '%s' "$lease" | awk '{print $3}')
-			name=$(printf '%s' "$lease" | awk '{print $4}')
+			cip=${lease%%|*}
+			name=${lease#*|}
 		fi
 		[ "$name" = "*" ] && name=""
 		[ -z "$name" ] && name=$cip
