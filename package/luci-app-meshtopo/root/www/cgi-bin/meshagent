@@ -1,0 +1,47 @@
+#!/bin/sh
+# meshagent - Controller 侧接入点
+# POST data=<base64(json)>&token=<shared> : 接收 Agent 心跳,按节点 IP 原子落盘
+# GET  ?self=1                           : 返回 Controller 自描述(供 Agent 查 mesh MAC)
+
+. /lib/functions.sh
+
+if printf '%s' "$QUERY_STRING" | grep -q 'self=1'; then
+	MESH_SELF_ONLY=1 /usr/bin/mesh-collect
+	exit 0
+fi
+
+body=$(cat)
+data=""
+token=""
+oldifs=$IFS
+IFS='&'
+for part in $body; do
+	case "$part" in
+		data=*)   data=${part#data=} ;;
+		token=*)  token=${part#token=} ;;
+	esac
+done
+IFS=$oldifs
+
+expected=$(uci -q get meshtopo.@config[0].token 2>/dev/null)
+[ -z "$expected" ] && expected=daewrt-mesh-2026
+if [ "$token" != "$expected" ]; then
+	printf 'Status: 403\nContent-Type: text/plain\n\nForbidden\n'
+	exit 0
+fi
+
+json=$(printf '%s' "$data" | base64 -d 2>/dev/null)
+ip=$(printf '%s' "$json" | jsonfilter -e '@.ip' 2>/dev/null)
+if [ -z "$ip" ]; then
+	printf 'Status: 400\nContent-Type: text/plain\n\nBad report\n'
+	exit 0
+fi
+
+safe=$(printf '%s' "$ip" | sed 's/[^0-9A-Za-z.:_-]/_/g')
+mkdir -p /tmp/meshtopo/nodes
+tmp=$(mktemp /tmp/meshtopo/nodes/.tmp.XXXXXX)
+printf '%s\n' "$json" > "$tmp"
+mv -f "$tmp" "/tmp/meshtopo/nodes/$safe.json" 2>/dev/null || rm -f "$tmp"
+
+printf 'Status: 200\nContent-Type: text/plain\n\nOK\n'
+exit 0

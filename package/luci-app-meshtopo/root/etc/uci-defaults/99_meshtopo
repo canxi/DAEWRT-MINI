@@ -63,6 +63,12 @@ done
 
 [ -x /etc/init.d/usteer ] && /etc/init.d/usteer start >/dev/null 2>&1
 
+# 启动 Mesh 控制面心跳(Controller/Agent 都跑,角色由 99_mesh_role 烧入)
+[ -x /etc/init.d/meshctl ] && {
+	/etc/init.d/meshctl enable >/dev/null 2>&1
+	/etc/init.d/meshctl restart >/dev/null 2>&1
+}
+
 # 清除 LuCI 菜单缓存(opkg 在线安装场景)
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache /tmp/luci-modulecache.* >/dev/null 2>&1
 

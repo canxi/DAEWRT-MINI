@@ -1,0 +1,21 @@
+#!/bin/sh
+# mesh-agent - 每轮采集本机事实并上报 Controller
+# 与主流私有 Mesh 的 Agent 心跳同构:只 POST 自己的状态,不探测别的节点。
+
+INTERVAL=$(uci -q get meshtopo.@config[0].interval 2>/dev/null)
+[ -z "$INTERVAL" ] && INTERVAL=5
+CONTROLLER=$(uci -q get meshtopo.@config[0].controller 2>/dev/null)
+[ -z "$CONTROLLER" ] && CONTROLLER=192.168.68.1
+TOKEN=$(uci -q get meshtopo.@config[0].token 2>/dev/null)
+[ -z "$TOKEN" ] && TOKEN=daewrt-mesh-2026
+
+while :; do
+	report=$(/usr/bin/mesh-collect 2>/dev/null)
+	if [ -n "$report" ] && command -v base64 >/dev/null 2>&1; then
+		encoded=$(printf '%s' "$report" | base64 2>/dev/null | tr -d '\n')
+		[ -n "$encoded" ] && wget -q -O /dev/null \
+			--post-data="data=$encoded&token=$TOKEN" \
+			"http://$CONTROLLER/cgi-bin/meshagent" >/dev/null 2>&1
+	fi
+	sleep "$INTERVAL"
+done

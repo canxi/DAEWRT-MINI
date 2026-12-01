@@ -1,12 +1,25 @@
-# Mesh 拓扑页面节点清单(label 为卡片显示名)
-# peer_mac 可选:手动固定该节点的 mesh peer 射频 MAC,留空则自动脉冲识别
+# Mesh 控制面配置
+#   role       : controller(主路由 JDCloud RE-CS-02) / agent(两个分支)
+#   controller : Controller LAN IP,所有 Agent 把心跳 POST 到这台机器
+#   token      : 三台一致的共享密钥,随固件烧入,只允许局域网提交
+# 注意:role/controller 由 Scripts/Settings.sh 按机型生成 uci-defaults 覆盖,
+#       这里的 agent 值只是未注入时的兜底。
 
 config meshtopo 'config'
-	option refresh '5'
+	option enabled '1'
+	option role 'agent'
+	option controller '192.168.68.1'
+	option token 'daewrt-mesh-2026'
+	option interval '5'
+	option stale '15'
+
+config node
+	option ip '192.168.68.1'
+	option label 'JDCloud RE-CS-02（主路由）'
 
 config node
 	option ip '192.168.68.2'
-	option label '亚瑟 AX1800 Pro'
+	option label 'JDCloud RE-SS-01'
 
 config node
 	option ip '192.168.68.3'

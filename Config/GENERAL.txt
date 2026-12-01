@@ -1,4 +1,7 @@
 #防堆叠
+# Mesh 控制面共享 token(三台必须一致);换机器/换网络时改这里,或在单台
+# 机型配置 Config/GENERAL-<机型>.txt 里加同样一行覆盖(仅 A-Z a-z 0-9 _ -)
+# MESH_TOKEN=daewrt-mesh-2026
 
 CONFIG_PACKAGE_luci-app-dae=y
 CONFIG_PACKAGE_luci-app-samba4=y

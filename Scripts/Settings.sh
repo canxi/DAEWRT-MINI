@@ -88,6 +88,33 @@ exit 0
 EOF
 fi
 
+#所有机型:按编译角色烧入 Mesh 控制面身份(主路由=controller,两个哑节点=agent)
+#与 99_node_role 分开,避免独立路由机型漏写 role 导致所有设备都当 agent
+#token 读取优先级:机型 Config/GENERAL-<device>.txt > Config/GENERAL.txt > 内置默认值
+MESH_TOKEN=$(sed -n 's/^#[[:space:]]*MESH_TOKEN=\(.*\)/\1/p' "$GITHUB_WORKSPACE/Config/GENERAL-${WRT_DEVICE}.txt" 2>/dev/null | tail -n 1)
+[ -z "$MESH_TOKEN" ] && MESH_TOKEN=$(sed -n 's/^#[[:space:]]*MESH_TOKEN=\(.*\)/\1/p' "$GITHUB_WORKSPACE/Config/GENERAL.txt" 2>/dev/null | tail -n 1)
+[ -z "$MESH_TOKEN" ] && MESH_TOKEN=daewrt-mesh-2026
+# 只允许安全字符,防止写进 uci-defaults 时被 shell 展开/注入
+case "$MESH_TOKEN" in
+	''|*[!A-Za-z0-9_-]*) MESH_TOKEN=daewrt-mesh-2026 ;;
+esac
+mkdir -p ./files/etc/uci-defaults
+if [ "$MESH_NODE" = "1" ]; then
+	MESH_ROLE=agent
+else
+	MESH_ROLE=controller
+fi
+cat > ./files/etc/uci-defaults/99_mesh_role <<EOF
+#!/bin/sh
+# Mesh 控制面角色,由固件编译期决定,不靠 IP 尾号猜
+uci -q set meshtopo.@config[0].role='$MESH_ROLE'
+uci -q set meshtopo.@config[0].controller='192.168.68.1'
+uci -q set meshtopo.@config[0].token='$MESH_TOKEN'
+uci -q set meshtopo.@config[0].enabled='1'
+uci -q commit meshtopo
+exit 0
+EOF
+
 #主路由(cs-02):nlbwmon 统计数据库放持久路径,重启不丢数据
 if [ "$WRT_DEVICE" = "jdcloud_re-cs-02" ]; then
 	mkdir -p ./files/etc/uci-defaults

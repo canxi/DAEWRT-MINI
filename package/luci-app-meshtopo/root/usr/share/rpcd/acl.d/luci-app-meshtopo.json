@@ -1,12 +1,12 @@
 {
 	"luci-app-meshtopo": {
-		"description": "Grant access to mesh topology view",
+		"description": "Grant access to mesh control-plane topology view",
 		"read": {
 			"uci": [ "meshtopo" ]
 		},
 		"write": {
 			"file": {
-				"/usr/bin/meshtopo-scan": [ "exec" ]
+				"/usr/bin/meshctl-topology": [ "exec" ]
 			},
 			"ubus": {
 				"file": [ "exec" ]

@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+# Mesh 控制面:所有节点都跑 Agent 心跳;Controller 额外提供 CGI 接入点(由 uhttpd 托管)。
+
+START=95
+USE_PROCD=1
+
+start_service() {
+	config_load meshtopo
+	local enabled
+	config_get_bool enabled config enabled 1
+	[ "$enabled" -eq 1 ] || return 0
+
+	procd_open_instance
+	procd_set_param command /usr/bin/mesh-agent
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}

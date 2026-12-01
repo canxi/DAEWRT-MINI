@@ -1,0 +1,166 @@
+#!/bin/sh
+# meshctl-topology - Controller 上唯一拓扑出口,供 LuCI 读取
+# 只读 Agent 心跳落盘的状态文件 + DHCP 租约做名字补全,不抓包、不 ping 探测别的节点。
+
+. /lib/functions.sh
+
+jesc() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' | tr '\n' ' '
+}
+
+field() {
+	printf '%s' "$1" | jsonfilter -e "@.$2" 2>/dev/null
+}
+
+STATE_DIR=/tmp/meshtopo/nodes
+LEASES=/tmp/dhcp.leases
+CONTROLLER=$(uci -q get meshtopo.@config[0].controller 2>/dev/null)
+[ -z "$CONTROLLER" ] && CONTROLLER=192.168.68.1
+STALE=$(uci -q get meshtopo.@config[0].stale 2>/dev/null)
+[ -z "$STALE" ] && STALE=15
+NOW=$(date +%s)
+
+state_file() {
+	local ip=$1 safe
+	safe=$(printf '%s' "$ip" | sed 's/[^0-9A-Za-z.:_-]/_/g')
+	printf '%s/%s.json' "$STATE_DIR" "$safe"
+}
+
+load_state() { # $1=ip; 成功则回显 JSON
+	local ip=$1 file json ts
+	file=$(state_file "$ip")
+	[ -f "$file" ] || return 1
+	json=$(cat "$file" 2>/dev/null)
+	ts=$(field "$json" ts)
+	case "$ts" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ $((NOW - ts)) -le "$STALE" ] || return 1
+	printf '%s' "$json"
+	return 0
+}
+
+# 从固定格式的 clients 数组取出 mac|signal|link|port
+client_pairs() {
+	awk '{
+		s = $0
+		while (match(s, /\{"mac":"[^"]*","signal":"[^"]*","link":"[^"]*","port":"[^"]*"\}/)) {
+			o = substr(s, RSTART, RLENGTH)
+			m = ""; g = ""; l = ""; p = ""
+			if (match(o, /"mac":"[^"]*"/)) { m = substr(o, RSTART + 7, RLENGTH - 8) }
+			if (match(o, /"signal":"[^"]*"/)) { g = substr(o, RSTART + 10, RLENGTH - 11) }
+			if (match(o, /"link":"[^"]*"/)) { l = substr(o, RSTART + 8, RLENGTH - 9) }
+			if (match(o, /"port":"[^"]*"/)) { p = substr(o, RSTART + 8, RLENGTH - 9) }
+			print m "|" g "|" l "|" p
+			s = substr(s, RSTART + RLENGTH)
+		}
+	}'
+}
+
+detail_json() { # $1=节点 JSON
+	local json=$1 pairs line mac sig link port lease name cip first=1 out=""
+	pairs=$(printf '%s' "$json" | client_pairs)
+	while IFS='|' read -r mac sig link port; do
+		[ -n "$mac" ] || continue
+		lease=$(grep -i "^$mac " "$LEASES" 2>/dev/null | head -n 1)
+		cip=""
+		name=""
+		if [ -n "$lease" ]; then
+			cip=$(printf '%s' "$lease" | awk '{print $3}')
+			name=$(printf '%s' "$lease" | awk '{print $4}')
+		fi
+		[ "$name" = "*" ] && name=""
+		[ -z "$name" ] && name=$cip
+		[ -z "$name" ] && name=$mac
+		[ -z "$sig" ] && sig=""
+		[ "$first" -eq 0 ] && out="$out,"
+		out="$out{\"name\":\"$(jesc "$name")\",\"ip\":\"$(jesc "$cip")\",\"signal\":\"$(jesc "$sig")\",\"gw\":\"\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
+		first=0
+	done <<EOF
+$pairs
+EOF
+	printf '[%s]' "$out"
+}
+
+node_json() { # $1=ip $2=label $3=state-json(空=离线)
+	local ip=$1 label=$2 json=$3 nclients detail name parent backhaul sig role
+	if [ -z "$json" ]; then
+		printf '{"ip":"%s","label":"%s","link":"down","signal":"","clients":null,"detail":[],"parent":"%s","backhaul":"none"}\n' \
+			"$(jesc "$ip")" "$(jesc "$label")" "$(jesc "$CONTROLLER")"
+		return 0
+	fi
+	name=$(field "$json" name)
+	[ -z "$name" ] && name=$label
+	role=$(field "$json" role)
+	parent=$(field "$json" parent)
+	backhaul=$(field "$json" backhaul)
+	sig=$(field "$json" signal)
+	detail=$(detail_json "$json")
+	nclients=$(printf '%s' "$detail" | grep -o '"name"' | wc -l)
+	case "$backhaul" in
+		wireless) link=mesh ;;
+		wired) link=wire ;;
+		*) link=down ;;
+	esac
+	[ "$role" = "controller" ] && link=self
+	printf '{"ip":"%s","label":"%s","link":"%s","signal":"%s","clients":%s,"detail":%s,"parent":"%s","backhaul":"%s"}\n' \
+		"$(jesc "$ip")" "$(jesc "$name")" "$link" "$(jesc "$sig")" "$nclients" "$detail" \
+		"$(jesc "$parent")" "$(jesc "$backhaul")"
+}
+
+NET_UP=false
+[ "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" = "true" ] && NET_UP=true
+[ "$NET_UP" != "true" ] && ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && NET_UP=true
+
+config_load meshtopo
+
+MAIN_JSON=""
+main_state=$(load_state "$CONTROLLER")
+if [ -n "$main_state" ]; then
+	main_name=$(field "$main_state" name)
+	[ -z "$main_name" ] && main_name="主路由"
+	MAIN_DETAIL=$(detail_json "$main_state")
+	nclients=$(printf '%s' "$MAIN_DETAIL" | grep -o '"name"' | wc -l)
+	MAIN_JSON=$(printf '{"ip":"%s","name":"%s","clients":%s,"online":true,"is_self":true,"detail":%s}\n' \
+		"$(jesc "$CONTROLLER")" "$(jesc "$main_name")" "$nclients" "$MAIN_DETAIL")
+else
+	MAIN_JSON=$(printf '{"ip":"%s","name":"主路由","clients":0,"online":false,"is_self":true,"detail":[]}\n' \
+		"$(jesc "$CONTROLLER")")
+fi
+
+NODES_JSON=""
+EMITTED=$(mktemp)
+printf '%s\n' "$CONTROLLER" > "$EMITTED"
+
+node_cb() {
+	local cfg=$1 ip label state row
+	config_get ip "$cfg" ip ""
+	config_get label "$cfg" label ""
+	[ -z "$ip" ] && return 0
+	grep -qi "^$ip$" "$EMITTED" && return 0
+	printf '%s\n' "$ip" >> "$EMITTED"
+	state=$(load_state "$ip")
+	row=$(node_json "$ip" "${label:-$ip}" "$state")
+	[ -n "$NODES_JSON" ] && NODES_JSON="$NODES_JSON,"
+	NODES_JSON="$NODES_JSON${row%%
+}"
+}
+config_foreach node_cb node
+
+# 配置外但实际在上报的节点也带进来(避免新增设备漏显示)
+for f in "$STATE_DIR"/*.json; do
+	[ -f "$f" ] || continue
+	ip=$(field "$(cat "$f")" ip)
+	[ -z "$ip" ] && continue
+	grep -qi "^$ip$" "$EMITTED" && continue
+	printf '%s\n' "$ip" >> "$EMITTED"
+	row=$(node_json "$ip" "$ip" "$(load_state "$ip")")
+	[ -n "$NODES_JSON" ] && NODES_JSON="$NODES_JSON,"
+	NODES_JSON="$NODES_JSON${row%%
+}"
+done
+rm -f "$EMITTED"
+
+printf '{"internet":%s,"main":%s,"nodes":[%s],"others":[]}\n' \
+	"$NET_UP" "$MAIN_JSON" "$NODES_JSON"
+exit 0
