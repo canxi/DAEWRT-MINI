@@ -33,7 +33,7 @@ var css = '' +
 	'.mt-cap.bad{background:#fdeceb;border-color:#f0c8c5;color:#9c2b26}' +
 	'.mt-cap.wire{background:#e8f7ec;border-color:#bfe6c8;color:#256b34}' +
 	'.mt-cap.self{background:#e8f0fe;border-color:#bcd2f5;color:#1a56c4}' +
-	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:1;margin:0 8px}' +
+	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:0 1 200px;margin:0 8px}' +
 	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:18px}' +
 	'.mt-conn{position:relative;width:100%;height:18px}' +
 	'.mt-conn .stub{position:absolute;left:50%;top:0;width:3px;height:18px;background:#7d8da3;border-radius:2px}' +
@@ -173,7 +173,8 @@ return view.extend({
 			});
 			wrap.appendChild(conn);
 
-			var row = E('div', { 'class': 'mt-kids' });
+			var row = E('div', { 'class': 'mt-kids',
+				'style': 'width:min(560px,92%)' });
 			roots.forEach(function(n) { row.appendChild(self.renderBranch(n, children, false)); });
 			wrap.appendChild(row);
 		}
