@@ -1,0 +1,41 @@
+#!/bin/sh
+# dae-boot-heal - 开机末段 dae eBPF 挂载自愈
+#
+# 背景:dae 的 init 早于 netifd 就绪时,tc/eBPF 挂载会静默失效——
+#   进程活着、健康检查正常、DNS 监听正常,但 LAN 转发流量全部绕过
+#   代理直连出去(表象:google 被墙断连,github 之类"直连碰巧能通"的
+#   站点时好时坏,极具迷惑性)。cs-02 刷机首启实测踩坑。
+#
+# 探活原理:路由器本机流量同样过 dae。
+#   wget https://www.google.com/generate_204 :
+#     钩子活  -> 域名命中 geolocation-!cn -> 走代理 -> 204 返回
+#     钩子死  -> 直连 -> 被墙 -> 失败
+#   (不用 gstatic/generate_204 的 CN 边缘节点域名,那个直连也能通,探不出钩子死活)
+#
+# 策略:开机末段等网络收敛后探活,失败则 restart dae 再探,最多两轮;
+#   两轮仍失败(节点自身临时故障的场景)就放弃,不无限重启。
+
+LOG_TAG=dae-heal
+[ -x /etc/init.d/dae ] || exit 0
+[ "$(uci -q get dae.config.enabled)" = "1" ] || exit 0
+
+probe() {
+	wget -4 -q -T 8 -O /dev/null 'https://www.google.com/generate_204'
+}
+
+# 等 netifd/无线/防火墙收敛(本服务 S99 + rc.local 之后,网稳后重启 dae 挂载才可靠)
+sleep 45
+
+for i in 1 2; do
+	if probe; then
+		logger -t "$LOG_TAG" "eBPF hooks OK (round $i), no heal needed"
+		exit 0
+	fi
+	logger -t "$LOG_TAG" "probe failed, restarting dae (round $i)"
+	/etc/init.d/dae restart
+	# dae 控制面构建约 17s,再留余量
+	sleep 30
+done
+
+logger -t "$LOG_TAG" "probe still failing after 2 rounds, giving up (check node status)"
+exit 0
