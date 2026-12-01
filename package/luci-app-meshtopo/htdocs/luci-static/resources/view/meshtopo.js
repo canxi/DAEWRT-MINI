@@ -82,9 +82,26 @@ return view.extend({
 	},
 
 	sigText: function(c) {
+		var link = c.link || '';
+
+		if (link == 'wired') {
+			if (c.port == 'uplink')
+				return _('有线') + ' · ' + _('上联方向');
+			if (c.port)
+				return _('有线') + '（%s）'.format(c.port);
+			return _('有线');
+		}
+
+		if (link == 'offline')
+			return _('离线 / 未识别');
+
 		if (c.signal)
 			return _('无线') + ' · %sdBm'.format(c.signal);
-		return _('有线');
+
+		if (link == 'wireless')
+			return _('无线');
+
+		return _('未知');
 	},
 
 	gwText: function(c) {
@@ -213,7 +230,7 @@ return view.extend({
 					title = '%s（%s）· 在线终端 %s 台'.format(nd.label || nd.ip, nd.ip, self.badgeText(nd.clients));
 					list = nd.detail;
 				} else if (self.openNode == 'others') {
-					title = _('有线 / 未识别设备');
+					title = _('离线 / 未识别设备');
 					list = d.others;
 				}
 			}
@@ -222,11 +239,11 @@ return view.extend({
 				wrap.appendChild(self.buildDetail(title, list));
 		}
 
-		/* 有线/未识别入口 */
+		/* 离线/未识别入口 */
 		var othersCount = (d.others || []).length;
 		if (othersCount > 0) {
 			var others = E('div', { 'class': 'mt-others' },
-				_('有线 / 未识别设备 %d 台（点击查看）').format(othersCount));
+				_('离线 / 未识别设备 %d 台（点击查看）').format(othersCount));
 			others.addEventListener('click', function(ev) {
 				ev.stopPropagation();
 				self.openNode = (self.openNode == 'others') ? null : 'others';
@@ -245,6 +262,7 @@ return view.extend({
 			hints.push(_('点击卡片可查看该节点下的客户端明细'));
 
 		hints.push(_('设备网关取自 ARP 广播观测（who-has），未观测到时不显示'));
+		hints.push(_('有线设备归属由桥接 FDB 学习端口推断；上联方向的有线设备统一计入主路由（子节点视角无法细分远端各节点）'));
 
 		wrap.appendChild(E('div', { 'class': 'mt-hint' }, hints.join(' · ')));
 

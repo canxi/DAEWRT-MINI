@@ -8,7 +8,13 @@
 # 客户端明细(点击卡片展开):
 #   MAC<->IP/主机名  /tmp/dhcp.leases(主路由有) + /proc/net/arp
 #   节点归属/信号    ubus usteer get_client_info(按 MAC,远端节点键名带 "<IP>#" 前缀)
-#   无线/有线        有 usteer 记录=无线(带信号);无记录=有线
+#   无线/有线        有 usteer 记录=无线(带信号);无记录时查桥接 FDB 学习端口:
+#                      本机 lan 口 = 有线(插在本机,归属自身卡片)
+#                      上联口     = 主路由方向有线(子节点视角无法细分远端各节点,
+#                                   统一归主路由;在主路由上跑则按端口精确归属)
+#                      本机 AP 口 = 无线(本机 radio 兜底)
+#                      mesh 口    = 对端节点方向
+#                      查不到     = 离线/未识别(与有线分开)
 #   真实网关         tcpdump 抓 ARP 广播帧 "who-has <网关> tell <设备IP>",
 #                    目标限定网关候选(本机/主路由/meshtopo节点/usteer远端),
 #                    每台设备取观测窗口内请求数最多的目标(旁路由 gw≠dns 时
@@ -172,6 +178,81 @@ if [ -s "$GW_RAW" ]; then
 	' "$GW_RAW" > "$GW_CACHE"
 fi
 
+# ---------- 桥接 FDB:有线/无线归属 ----------
+# brctl showmacs: port|mac|islocal|age。非本地条目=对端设备,本地条目=本机接口
+# 自身 MAC,用于把端口号关联回 ifname(br-lan 不在 brif 目录,同 MAC 时 brif 优先)。
+arp_mac() { # $1=IP; /proc/net/arp 优先,ip neigh 兜底,输出小写 MAC
+	local m
+	m=$(awk -v ip="$1" '$1 == ip && $4 != "00:00:00:00:00:00" {print tolower($4); exit}' /proc/net/arp 2>/dev/null)
+	[ -z "$m" ] && m=$(ip neigh show "$1" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')
+	printf '%s' "$m"
+}
+
+FDB_RAW=$(mktemp)    # port|mac|age(对端设备)
+FDB_LOCAL=$(mktemp)  # port|mac(本机接口)
+brctl showmacs br-lan 2>/dev/null | awk -v raw="$FDB_RAW" -v loc="$FDB_LOCAL" '
+	NR > 1 && $3 == "no"  { print $1 "|" $2 "|" $4 > raw }
+	NR > 1 && $3 == "yes" { print $1 "|" $2 > loc }
+'
+
+PORT_IF=$(mktemp)    # port|ifname
+# 注意:部分固件经 brif 符号链接读 sysfs address 会失败,统一用 ip -o link 取 MAC
+for _if in /sys/class/net/br-lan/brif/*; do
+	_ifn=${_if##*/}
+	_addr=$(ip -o link show "$_ifn" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="link/ether"){print $(i+1); exit}}')
+	[ -z "$_addr" ] && continue
+	_port=$(awk -F'|' -v m="$_addr" 'tolower($2) == tolower(m) {print $1; exit}' "$FDB_LOCAL")
+	[ -n "$_port" ] && echo "$_port|$_ifn" >> "$PORT_IF"
+done
+
+# 上联口 = 主路由 MAC 学到的端口(仅子节点视角)
+UPLINK_PORT=""
+if [ "$SELF_ROLE" != "main" ]; then
+	UPLINK_PORT=$(awk -F'|' -v m="$(arp_mac "$MAIN_IP")" 'tolower($2) == tolower(m) {print $1; exit}' "$FDB_RAW")
+fi
+
+# 主路由视角: 各节点下联口 = 节点 MAC 学到的端口
+NODE_PORT=$(mktemp)  # port|nodeip
+if [ "$SELF_ROLE" = "main" ]; then
+	for _nip in $(awk '{print $1}' "$USTEER_CACHE") $(cat "$GW_NODE_IPS") $(awk '{print $1}' "$MAP"); do
+		_nport=$(awk -F'|' -v m="$(arp_mac "$_nip")" 'tolower($2) == tolower(m) {print $1; exit}' "$FDB_RAW")
+		[ -n "$_nport" ] && echo "$_nport|$_nip" >> "$NODE_PORT"
+	done
+	sort -u "$NODE_PORT" > "${NODE_PORT}.s" && mv -f "${NODE_PORT}.s" "$NODE_PORT"
+fi
+
+# 节点 MAC -> IP 反查表(mesh 口归属用): 配置 pinned peer_mac + MAP 缓存
+NODE_MAC_IP=$(mktemp)  # mac|ip
+node_mac_cb() {
+	config_get _ip "$1" ip ""
+	config_get _pm "$1" peer_mac ""
+	[ -n "$_ip" ] && [ -n "$_pm" ] && echo "$_pm|$_ip" >> "$NODE_MAC_IP"
+}
+config_foreach node_mac_cb node
+awk '{print $2 "|" $1}' "$MAP" >> "$NODE_MAC_IP"
+
+# 端口分类表: port|owner|link|portname
+PORT_TAB=$(mktemp)
+while IFS='|' read -r _port _ifn; do
+	case "$_ifn" in
+		phy*-ap*|wlan*)
+			echo "$_port|$SELF_IP|wireless|$_ifn" >> "$PORT_TAB" ;;
+		*)
+			case " $MESH_IFS " in *" $_ifn "*)
+				_pmac=$(iw dev "$_ifn" station dump 2>/dev/null | awk '/^Station /{print $2; exit}')
+				_pip=$(awk -F'|' -v m="$_pmac" 'tolower($1) == tolower(m) {print $2; exit}' "$NODE_MAC_IP")
+				echo "$_port|${_pip:-none}||$_ifn" >> "$PORT_TAB"
+				continue ;;
+			esac
+			if [ -n "$UPLINK_PORT" ] && [ "$_port" = "$UPLINK_PORT" ]; then
+				echo "$_port|$MAIN_IP|wired|uplink" >> "$PORT_TAB"
+			else
+				_nown=$(awk -F'|' -v p="$_port" '$1 == p {print $2; exit}' "$NODE_PORT")
+				echo "$_port|${_nown:-$SELF_IP}|wired|$_ifn" >> "$PORT_TAB"
+			fi ;;
+	esac
+done < "$PORT_IF"
+
 # ---------- 客户端明细: leases + arp + 本机hostapd -> MAC/IP/主机名; get_client_info -> 节点归属/信号 ----------
 CLIENT_TMP=$(mktemp)
 
@@ -234,10 +315,30 @@ while read -r _mac _cip _chost; do
 			*"#"*) owner=${nkey%%#*} ;;
 			*)    owner="$SELF_IP" ;;
 		esac
+		flink=wireless
+		fport=""
 	else
 		owner=""; nsig=""
+		# usteer 无记录: 桥接 FDB 按学习端口推断链路与归属
+		frow=$(awk -F'|' -v m="$_mac" 'tolower($2) == tolower(m) {print $1 "|" $3; exit}' "$FDB_RAW")
+		if [ -z "$frow" ]; then
+			fown=none; flink=offline; fport=""
+		else
+			fport=${frow%%|*}
+			trow=$(awk -F'|' -v p="$fport" '$1 == p {print $2 "|" $3 "|" $4; exit}' "$PORT_TAB")
+			if [ -n "$trow" ]; then
+				fown=${trow%%|*}
+				trest=${trow#*|}
+				flink=${trest%%|*}
+				fport=${trest#*|}
+			else
+				fown=none; flink=""; fport=""
+			fi
+		fi
+		owner=$fown
 	fi
-	printf '%s|%s|%s|%s|%s\n' "${owner:-none}" "${nsig:-none}" "${_cip:-}" "${_chost:-}" "$_mac" >> "$ATTR_TMP"
+	printf '%s|%s|%s|%s|%s|%s|%s\n' \
+		"${owner:-none}" "${nsig:-none}" "${_cip:-}" "${_chost:-}" "$_mac" "${flink:-}" "${fport:-}" >> "$ATTR_TMP"
 done < "$CLIENT_TMP"
 
 # 附加观测到的真实网关(第 6 列,无 ARP 观测记录则为空)
@@ -257,13 +358,13 @@ detail_json() { # $1=归属IP(空=未归属)
 		NR == FNR { if ($1 != "none") seen[$3] = 1; next }
 		$1 == (own == "" ? "none" : own) {
 			if (own == "" && seen[$3]) next
-			sig = $2; ip = $3; name = $4; mac = $5; gw = $6
+			sig = $2; ip = $3; name = $4; mac = $5; link = $6; port = $7; gw = $8
 			if (sig == "none") sig = ""
 			if (name == "" || name == "*") name = ip
 			if (name == "") name = mac
 			if (n > 0) printf ","
 			gsub(/[\\"]/, "", name)
-			printf "{\"name\":\"%s\",\"ip\":\"%s\",\"signal\":\"%s\",\"gw\":\"%s\"}", name, ip, sig, gw
+			printf "{\"name\":\"%s\",\"ip\":\"%s\",\"signal\":\"%s\",\"gw\":\"%s\",\"link\":\"%s\",\"port\":\"%s\"}", name, ip, sig, gw, link, port
 			n++
 		}
 		END { printf "]" }
@@ -359,7 +460,8 @@ fi
 # 未归属(有线/离线)设备
 OTHERS_JSON=$(detail_json "")
 
-rm -f "$PEERS_NOW" "$USTEER_CACHE" "$CLIENT_TMP" "$ATTR_TMP" "$GW_NODE_IPS" "$GW_CAND" "$GW_CACHE"
+rm -f "$PEERS_NOW" "$USTEER_CACHE" "$CLIENT_TMP" "$ATTR_TMP" "$GW_NODE_IPS" "$GW_CAND" "$GW_CACHE" \
+	"$FDB_RAW" "$FDB_LOCAL" "$PORT_IF" "$PORT_TAB" "$NODE_PORT" "$NODE_MAC_IP"
 
 printf '{"internet":%s,"main":%s,"others":%s,"nodes":[%s]}\n' \
 	"$NET_UP" "$MAIN_JSON" "$OTHERS_JSON" "$NODES_JSON"
