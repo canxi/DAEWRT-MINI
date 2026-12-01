@@ -58,10 +58,14 @@ client_pairs() {
 }
 
 detail_json() { # $1=节点 JSON
-	local json=$1 pairs line mac sig link port lease name cip first=1 out=""
+	local json=$1 pairs mac sig link port lease name cip first=1 out=""
+	local seen=$(mktemp)
 	pairs=$(printf '%s' "$json" | client_pairs)
 	while IFS='|' read -r mac sig link port; do
 		[ -n "$mac" ] || continue
+		# 同一 MAC 可能同时在多个 FDB 端口出现,明细里只保留一条
+		grep -qi "^$mac$" "$seen" && continue
+		printf '%s\n' "$mac" >> "$seen"
 		lease=$(grep -i "^$mac " "$LEASES" 2>/dev/null | head -n 1)
 		cip=""
 		name=""
@@ -79,6 +83,7 @@ detail_json() { # $1=节点 JSON
 	done <<EOF
 $pairs
 EOF
+	rm -f "$seen"
 	printf '[%s]' "$out"
 }
 

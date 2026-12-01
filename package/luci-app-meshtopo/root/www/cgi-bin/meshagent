@@ -6,6 +6,8 @@
 . /lib/functions.sh
 
 if printf '%s' "$QUERY_STRING" | grep -q 'self=1'; then
+	# CGI 必须先输出响应头,否则 uhttpd 直接 502
+	printf 'Content-Type: application/json\n\n'
 	MESH_SELF_ONLY=1 /usr/bin/mesh-collect
 	exit 0
 fi
@@ -31,6 +33,9 @@ if [ "$token" != "$expected" ]; then
 fi
 
 json=$(printf '%s' "$data" | base64 -d 2>/dev/null)
+# 用 Controller 自己的时钟覆盖 Agent 的 ts:哑节点 RTC/ntpd 可能差十几小时,
+# 直接用 Agent 时间判 stale 会把它永远判离线。收到时刻才是"最后一次心跳"。
+json=$(printf '%s' "$json" | sed "s/\"ts\":[0-9][0-9]*/\"ts\":$(date +%s)/")
 ip=$(printf '%s' "$json" | jsonfilter -e '@.ip' 2>/dev/null)
 if [ -z "$ip" ]; then
 	printf 'Status: 400\nContent-Type: text/plain\n\nBad report\n'
