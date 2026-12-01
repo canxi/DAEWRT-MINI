@@ -17,33 +17,37 @@ var svgRouter = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="46" 
 	'<rect x="40" y="26" width="16" height="8" rx="2" fill="#33414f"/></svg>';
 
 var css = '' +
+	'.mt-stage{width:min(720px,96%);margin:0 auto;padding:26px 16px 20px;background:#f8fafc;' +
+		'border:1px solid #e6ebf2;border-radius:16px;box-shadow:0 2px 12px rgba(30,40,60,.05)}' +
 	'.mt-wrap{display:flex;flex-direction:column;align-items:center;width:100%}' +
 	'.mt-vline{width:2px;height:18px;background:#cfd6e0}' +
-	'.mt-card{background:#fff;border:1px solid #e3e8ee;border-radius:12px;padding:12px 16px 8px;' +
-		'text-align:center;box-shadow:0 2px 8px rgba(30,40,60,.08);min-width:170px;cursor:pointer}' +
+	'.mt-card{position:relative;background:#fff;border:1px solid #e3e8ee;border-radius:14px;padding:14px 18px 10px;' +
+		'text-align:center;box-shadow:0 3px 12px rgba(30,40,60,.10);min-width:190px;cursor:pointer}' +
+	'.mt-badge{position:absolute;top:-9px;right:-9px;min-width:22px;height:22px;line-height:22px;' +
+		'border-radius:50%;background:#2f81f7;color:#fff;font-size:12px;font-weight:600}' +
 	'.mt-card:hover{border-color:#9fc3e8}' +
 	'.mt-card.mt-offline{opacity:.45}' +
-	'.mt-name{font-size:14px;font-weight:600;margin-top:4px;max-width:210px;overflow:hidden;' +
+	'.mt-name{font-size:15px;font-weight:600;margin-top:6px;max-width:220px;overflow:hidden;' +
 		'text-overflow:ellipsis;white-space:nowrap}' +
-	'.mt-ip{font-size:12px;color:#8a94a3;margin-top:2px}' +
-	'.mt-cap{display:inline-block;font-size:12px;padding:2px 10px;border-radius:999px;' +
-		'background:#eef3fb;border:1px solid #d5e1f0;color:#44536a;margin-bottom:4px}' +
+	'.mt-ip{font-size:12px;color:#8a94a3;margin-top:3px}' +
+	'.mt-cap{display:inline-block;font-size:12px;padding:3px 11px;border-radius:999px;' +
+		'background:#eef3fb;border:1px solid #d5e1f0;color:#44536a;margin-bottom:6px}' +
 	'.mt-cap.good{background:#e8f7ec;border-color:#bfe6c8;color:#256b34}' +
 	'.mt-cap.mid{background:#fdf6e3;border-color:#f0e0b0;color:#8a6d1a}' +
 	'.mt-cap.bad{background:#fdeceb;border-color:#f0c8c5;color:#9c2b26}' +
 	'.mt-cap.wire{background:#e8f7ec;border-color:#bfe6c8;color:#256b34}' +
 	'.mt-cap.self{background:#e8f0fe;border-color:#bcd2f5;color:#1a56c4}' +
-	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:0 1 200px;margin:0 8px}' +
-	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:18px}' +
+	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:0 0 50%}' +
+	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:22px}' +
 	'.mt-conn{position:relative;width:100%;height:18px}' +
 	'.mt-conn .stub{position:absolute;left:50%;top:0;width:3px;height:18px;background:#7d8da3;border-radius:2px}' +
 	'.mt-conn .bar{position:absolute;left:25%;width:50%;top:17px;height:3px;background:#7d8da3;border-radius:2px}' +
-	'.mt-rootconn{position:relative;width:min(560px,92%);height:24px}' +
-	'.mt-rootconn .up{position:absolute;left:50%;top:0;width:3px;height:24px;background:#7d8da3;border-radius:2px}' +
-	'.mt-rootconn .bar{position:absolute;top:23px;height:3px;background:#7d8da3;border-radius:2px}' +
-	'.mt-rootconn .down{position:absolute;top:23px;width:3px;height:16px;background:#7d8da3;border-radius:2px}' +
-	'.mt-rootconn .down:after{content:"";position:absolute;bottom:-6px;left:-5px;' +
-		'border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid #7d8da3}' +
+	'.mt-rootconn{position:relative;width:min(560px,92%);height:26px}' +
+	'.mt-rootconn .up{position:absolute;left:50%;top:0;width:3px;height:26px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .bar{position:absolute;top:25px;height:3px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .down{position:absolute;top:25px;width:3px;height:12px;background:#7d8da3;border-radius:2px}' +
+	'.mt-rootconn .down:after{content:"";position:absolute;bottom:-5px;left:-4px;' +
+		'border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid #7d8da3}' +
 	'.mt-detail{width:min(620px,94%);margin:18px auto 0;background:#fff;border:1px solid #e3e8ee;' +
 		'border-radius:10px;padding:10px 14px;box-shadow:0 2px 8px rgba(30,40,60,.08)}' +
 	'.mt-dtitle{font-size:13px;font-weight:600;border-bottom:1px dashed #e3e8ee;padding-bottom:6px;margin-bottom:4px}' +
@@ -114,6 +118,7 @@ return view.extend({
 	makeCard: function(node, isMain) {
 		var self = this;
 		var card = E('div', { 'class': 'mt-card' + (node.link == 'down' ? ' mt-offline' : '') }, [
+			E('div', { 'class': 'mt-badge' }, self.badgeText(node.clients)),
 			E('div', {}, svgRouter),
 			E('div', { 'class': 'mt-cap ' + (isMain ? 'self' : self.capClass(node)) },
 				isMain ? _('主路由 · 控制器') : self.capText(node)),
@@ -197,7 +202,7 @@ return view.extend({
 		wrap.appendChild(E('div', { 'class': 'mt-hint' },
 			_('拓扑由主路由控制器汇总各节点心跳,终端归属来自节点自身上报;不再抓包推断') +
 			(d.internet === false ? ' · ' + _('外网未连接') : '')));
-		return wrap;
+		return E('div', { 'class': 'mt-stage' }, [ wrap ]);
 	},
 
 	refresh: function(d) {
