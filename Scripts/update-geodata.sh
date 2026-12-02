@@ -1,21 +1,25 @@
 #!/bin/sh
-# /etc/dae/update-geodata.sh —— dae geodata 自动更新（固件预置，每天 04:30 由 crond 触发）
+# /etc/honk/update-geodata.sh —— honk geodata 自动更新（固件预置，每天 04:30 由 crond 触发）
 #
-# 原理：dae 按 /etc/dae → /usr/share/dae 的顺序搜索 geoip.dat / geosite.dat
-#       （dae 源码 common/assets/assets.go），下载到可写的 /etc/dae/ 即覆盖固件内置版本；
-#       旧文件留在只读分区作兜底，/etc 跨 sysupgrade 持久。
-#       下载成功后调用 /etc/init.d/dae hot_reload 热重载（SIGUSR1，不断连接），
-#       reload 会重读 dat 并顺带重新拉取订阅节点。
-# 节流：dat 下载每 FRESH_DAYS 天最多一次（戳记 /etc/dae/.geodata_stamp），
-#       其余执行只做热重载，用来每日刷新订阅节点。
+# 原理：honk 按 DAE_LOCATION_ASSET → global.data_dir(/var/lib/honk) → /var/share/honk
+#       → 当前目录 → /usr/local/share/honk → /usr/share/honk → /usr/local/share/dae
+#       → /usr/share/dae → /etc/dae 的顺序搜索 geoip.dat / geosite.dat（doc/reference/cli.md）。
+#       固件把 Loyalsoldier dat 烧在 /usr/share/honk/（只读分区作兜底）；更新脚本把最新 dat
+#       落到同一路径（写入落入 overlay 可写层，跨 sysupgrade 持久），启动时自动压过内置版本。
+#       注意：init 脚本不设 DAE_LOCATION_ASSET——该变量优先级最高，若指向 ROM 路径
+#       （如 /usr/share/dae）会永远压制更新文件。
+# 生效：dat 替换后 /etc/init.d/honk restart（honk 的 dat 在启动时加载，SIGHUP 不重读 dat）；
+#       订阅节点由 honk 自身周期刷新（assets.subscription.interval，默认 24h），无需脚本干预。
+# 节流：dat 下载每 FRESH_DAYS 天最多一次（戳记 /usr/share/honk/.geodata_stamp），
+#       其余执行不做任何事（订阅刷新已内置，与旧 dae 方案的"每日热重载刷订阅"不同）。
 
-DAE_DIR="/etc/dae"
-TMP_DIR="/tmp/dae-geodata"
-STAMP="$DAE_DIR/.geodata_stamp"
-TAG="dae-geodata"
+HONK_SHARE="/usr/share/honk"
+TMP_DIR="/tmp/honk-geodata"
+STAMP="$HONK_SHARE/.geodata_stamp"
+TAG="honk-geodata"
 FRESH_DAYS=7
 
-# 下载源：第一个为 GitHub 直连（在路由器上按 dae 分流自动走代理出去）；
+# 下载源：第一个为 GitHub 直连（在路由器上按 honk 分流自动走代理出去）；
 # 其余为直连兜底镜像，全部失效时自行替换
 MIRRORS="
 https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download
@@ -25,8 +29,8 @@ https://ghfast.top/https://github.com/Loyalsoldier/v2ray-rules-dat/releases/late
 
 log() { logger -t "$TAG" "$*"; echo "$*"; }
 
-# dae 未启用就不折腾（避免在不用 dae 的机器上白下载 27MB）
-[ "$(uci -q get dae.config.enabled)" = "1" ] || { log "dae 未启用，跳过"; exit 0; }
+# honk 未安装就不折腾（避免在不用 honk 的机器上白下载 27MB）
+[ -x /etc/init.d/honk ] || { log "honk 未安装，跳过"; exit 0; }
 
 download() {   # $1 = geoip.dat / geosite.dat
     local f="$1" m size want got
@@ -50,7 +54,7 @@ download() {   # $1 = geoip.dat / geosite.dat
     return 1
 }
 
-[ -d "$DAE_DIR" ] || mkdir -p "$DAE_DIR"
+[ -d "$HONK_SHARE" ] || mkdir -p "$HONK_SHARE"
 mkdir -p "$TMP_DIR"
 
 now=$(date +%s)
@@ -58,15 +62,16 @@ last=0
 [ -f "$STAMP" ] && { last=$(cat "$STAMP" 2>/dev/null); case "$last" in ''|*[!0-9]*) last=0;; esac; }
 
 if [ "$last" -gt 0 ] && [ $((now - last)) -lt $((FRESH_DAYS * 86400)) ]; then
-    log "dat 距上次下载不足 ${FRESH_DAYS} 天，仅热重载"
+    log "dat 距上次下载不足 ${FRESH_DAYS} 天，无需更新"
 else
     ok=0
+    updated=0
     for f in geoip.dat geosite.dat; do
         if download "$f"; then
-            if cmp -s "$TMP_DIR/$f" "$DAE_DIR/$f"; then
+            if cmp -s "$TMP_DIR/$f" "$HONK_SHARE/$f"; then
                 log "$f: 内容未变化"
             else
-                mv -f "$TMP_DIR/$f" "$DAE_DIR/$f" && log "$f: 已更新"
+                mv -f "$TMP_DIR/$f" "$HONK_SHARE/$f" && { log "$f: 已更新"; updated=1; }
             fi
             ok=$((ok + 1))
         else
@@ -79,15 +84,17 @@ else
 fi
 rm -rf "$TMP_DIR"
 
-# 热重载：重读 /etc/dae 下的 dat 并重新拉取订阅
-if /etc/init.d/dae running 2>/dev/null; then
-    if /etc/init.d/dae hot_reload; then
-        log "dae 已热重载"
+# honk 启动时加载 dat，SIGHUP 不重读：仅在实际更新过文件时重启生效
+if [ "$updated" = "1" ]; then
+    if /etc/init.d/honk running 2>/dev/null; then
+        if /etc/init.d/honk restart; then
+            log "honk 已重启加载新 dat"
+        else
+            log "honk 重启失败，可查看 logread | grep honk"
+        fi
     else
-        log "dae 热重载失败，可查看 logread -e dae"
+        log "honk 未在运行，新 dat 将在下次启动时生效"
     fi
-else
-    log "dae 未在运行，新 dat 将在下次启动时生效"
 fi
 
 exit 0

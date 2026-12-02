@@ -1,0 +1,120 @@
+# ============================================================
+# DAEWRT 最终配置 (honk-core v0.1.0-beta.7 + Loyalsoldier 增强版 dat)
+# 修改后: /etc/init.d/honk reload && logread | grep honk | tail
+# 注意: 文件为 conffile,sysupgrade 保配置升级时自动保留
+#       订阅链接务必带 { route: direct }:节点来自订阅,订阅下载走代理会死锁
+# ============================================================
+
+global {
+    ##### 基础 #####
+    log_level: info
+    lan_interface: br-lan
+    wan_interface: auto
+    auto_config_kernel_parameter: true
+    # 机场节点自签证书才需要 true;全是正规证书就改 false
+    allow_insecure: true
+
+    ##### 节点连通性检查/优选 #####
+    # 全网屏蔽 v6,故去掉 v6 成员
+    tcp_check_url: 'http://cp.cloudflare.com,1.1.1.1'
+    udp_check_dns: '8.8.8.8:53'
+    check_interval: 300s
+    # 新节点要比当前节点快 50ms 以上才切换,防抖
+    check_tolerance: 50ms
+
+    ##### 连接与嗅探 #####
+    # 客户端 DNS 已被 honk 接管;想省 CPU 可降为 domain(对 DoH 硬编码 App 覆盖变弱)
+    dial_mode: domain++
+    # domain++ 依赖嗅探,显式钉住 100ms
+    sniffing_timeout: 100ms
+
+    ##### 解析兜底 #####
+    # resolv.conf(被 init 劫持到 ISP DNS)失效时用这个;默认 8.8.8.8 国内直连不可用
+    bootstrap_resolver: '223.5.5.5:53'
+    fallback_resolver: '223.5.5.5:53'
+}
+
+dns {
+    # 配合屏蔽 v6:只回 A 记录,客户端不再拿 AAAA 去撞一次 v6
+    ipversion_prefer: 4
+
+    upstream {
+        # IP 型 upstream 不依赖系统 DNS 解析,直接按 routing 走:
+        # alidns 是 cn IP -> 直连;8.8.8.8 非 cn -> fallback 走代理出去,天然抗污染
+        alidns: 'udp://223.5.5.5:53'
+        googledns: 'tcp://8.8.8.8:53'
+    }
+    routing {
+        request {
+            # 大陆域名走阿里(Loyalsoldier 版 dat 中 cn 已并入 china-list,两个都写是换官方 dat 的保险)
+            qname(geosite: cn, geosite: china-list) -> alidns
+            # Google 大陆可直连部分
+            qname(geosite: google@cn) -> alidns
+            # 想去广告就取消下一行注释
+            # qname(geosite: category-ads-all) -> block
+            fallback: googledns
+        }
+        response {
+            upstream(googledns) -> accept
+            # 内网域名(DDNS/NAS)直接放行,别转去 googledns 打转
+            ip(geoip: private) -> accept
+            # alidns 答案不是国内 IP -> 疑似污染,换 googledns 重查
+            !ip(geoip: cn) -> googledns
+            fallback: accept
+        }
+    }
+}
+
+subscription {
+    # ★ 首刷后把 xxxx 换成你的订阅链接;{ route: direct } 不能删(见文件头注释)
+    my_sub: 'https-file://xxxx' { route: direct }
+}
+
+group {
+    proxy {
+        # 剔除机场"剩余流量/到期"提示节点,关键词按你的机场实际情况改
+        filter: !name(regex: '过期|到期|剩余|流量|套餐|官网|Expire')
+        # 移动平均延迟最低的节点,防单次抖动切来切去
+        policy: urltest
+    }
+}
+
+routing {
+    ##### 本机回环 #####
+    dip(127.0.0.0/8) -> direct(must)
+
+    ##### 组播最先放行(否则 v6 组播 mDNS 会被下面的 v6 block 误杀,AirPlay/投屏会发现不了设备)#####
+    dip(224.0.0.0/4, 'ff00::/8') -> direct
+
+    ##### 局域网直连(192.168.68.0/24 已含于 private,不单独列)#####
+    dip(geoip: private) -> direct
+
+    domain(canxi.cc) -> direct
+
+    ##### 无 v6 环境:其余 v6 一律 block,客户端自动回退 v4(家宽有可用 v6 就删这行)#####
+    dip('::/0') -> block
+
+    ##### (可选)PT 下载机整机直连:盖住 peer 裸 IP 流量,二选一 #####
+    # sip(192.168.68.50) -> direct
+    # mac('AA:BB:CC:DD:EE:FF') -> direct
+
+    ##### PT 站/tracker/公共 tracker 直连 #####
+    # 必须放在下面 gfw/geolocation-!cn 之前(PT 域名很多同时挂在代理列表,谁在前谁赢)
+    # 依赖 Loyalsoldier dat 的 CATEGORY-PT;若换 v2fly 官方 dat 必须删这两行
+    domain(geosite: category-pt) -> direct
+    domain(geosite: category-public-tracker) -> direct
+    # 境外 PT 直连太慢的话,取消下一行(放在 category-pt 之前才生效)
+    # domain(geosite: category-pt@!cn) -> proxy
+
+    ##### 大陆白名单(放代理规则前:多数流量命中即返回,匹配更快)#####
+    domain(geosite: cn, geosite: china-list) -> direct
+    dip(geoip: cn) -> direct
+
+    ##### 海外代理(geolocation-!cn 已含 youtube/google/openai/github/netflix/microsoft 等全部分项,不逐条列)#####
+    domain(geosite: gfw, geosite: geolocation-!cn) -> proxy
+    # Telegram 语音/图片走硬编码 IP,域名规则盖不住(依赖 Loyalsoldier geoip 的 telegram 段)
+    dip(geoip: telegram) -> proxy
+
+    ##### 兜底 #####
+    fallback: proxy
+}

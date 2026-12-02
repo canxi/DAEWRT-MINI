@@ -1,8 +1,0 @@
-#!/bin/sh /etc/rc.common
-# 开机末段运行一次 dae 自愈探活(后台执行,不阻塞启动流程)
-START=99
-STOP=01
-
-start() {
-	/usr/bin/dae-boot-heal >/dev/null 2>&1 &
-}

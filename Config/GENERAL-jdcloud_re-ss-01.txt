@@ -3,7 +3,7 @@
 # 组网角色开关:y=mesh子节点(旁路由,LAN .2,关DHCP) / n=独立路由(与主同配置,不组mesh)
 # MESH_NODE=y
 
-CONFIG_PACKAGE_luci-app-dae=y
+CONFIG_PACKAGE_honk=y
 CONFIG_PACKAGE_luci-app-samba4=y
 # CONFIG_PACKAGE_luci-app-openlist2=y
 CONFIG_PACKAGE_luci-app-ramfree=y

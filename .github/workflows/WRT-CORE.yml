@@ -139,16 +139,16 @@ jobs:
 
 
 #############################测试代码####
-      - name: Update Dae/Daed rules
+      - name: Update honk geodata
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
          cd ./wrt
-         mkdir -p files/usr/share/dae
-         wget -O files/usr/share/dae/geoip.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
-         wget -O files/usr/share/dae/geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-         cd files/usr/share
-         ln -s dae daed
-         ls -l
+         # dat 烧入 /usr/share/honk:它在 honk 的 dat 搜索顺序里排在 /usr/share/dae 之前,
+         # 运行期 update-geodata.sh 也写到这个路径(overlay 可写层),启动时自动压过内置版本
+         mkdir -p files/usr/share/honk
+         wget -O files/usr/share/honk/geoip.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+         wget -O files/usr/share/honk/geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+         ls -l files/usr/share/honk
 #############################测试代码####
 
       - name: Check Scripts
@@ -209,38 +209,39 @@ jobs:
 
 #############################测试代码####
           
-      - name: Update Dae Core/Config
+      - name: Update honk Core/Config
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
           cd ./wrt/
-          # dae 核心:手动验证后再升级(CLI 参数/init 兼容/zip 结构)
-          # 注意: v2 起官方 zip 自带官方版 dat 和 example.dae, unzip -j 只提取二进制, 勿全量解压覆盖内置 Loyalsoldier dat
-          wget -O dae.zip https://github.com/daeuniverse/dae/releases/download/v2.1.3/dae-linux-arm64.zip
-          unzip -j dae.zip dae-linux-arm64
+          # honk 核心:手动验证后再升级(CLI 参数/init 兼容/压缩包结构)
+          # tar.gz 解出 <目录>/honk-core 单个二进制,只提取它,勿全量解压
+          wget -O honk.tar.gz https://github.com/daeuniverse/honk/releases/download/v0.1.0-beta.7/honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full.tar.gz
+          tar xzf honk.tar.gz
           mkdir -p files/usr/bin
-          mv dae-linux-arm64 files/usr/bin/dae
-          chmod +x files/usr/bin/dae
-          rm -f dae.zip
+          mv honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full/honk-core files/usr/bin/honk-core
+          chmod +x files/usr/bin/honk-core
+          rm -rf honk.tar.gz honk-core-v0.1.0-beta.7-*
 
-          # geodata 自动更新：脚本 + 定时任务（与 dat/dae 二进制同条件，cs-02 不烧入）
-          # 运行时脚本把最新 dat 落到可写的 /etc/dae/，优先级高于烧入的 /usr/share/dae
-          mkdir -p files/etc/dae files/etc/crontabs
-          cp $GITHUB_WORKSPACE/Scripts/update-geodata.sh files/etc/dae/update-geodata.sh
-          chmod +x files/etc/dae/update-geodata.sh
+          # geodata 自动更新：脚本 + 定时任务（与 dat/honk 二进制同条件，cs-02 不烧入）
+          # 脚本落 /etc/honk/，更新 dat 到 /usr/share/honk/（overlay），更新后重启 honk 生效
+          mkdir -p files/etc/honk files/etc/crontabs
+          cp $GITHUB_WORKSPACE/Scripts/update-geodata.sh files/etc/honk/update-geodata.sh
+          chmod +x files/etc/honk/update-geodata.sh
           [ -f files/etc/crontabs/root ] || touch files/etc/crontabs/root
-          echo '30 4 * * * /etc/dae/update-geodata.sh >/dev/null 2>&1' >> files/etc/crontabs/root
+          echo '30 4 * * * /etc/honk/update-geodata.sh >/dev/null 2>&1' >> files/etc/crontabs/root
           # crontab 行烧两份:ROM 直烧 + uci-defaults 幂等补行。sysupgrade 保配置时
           # OpenWrt 默认保留 /etc/crontabs/,旧文件恢复会盖掉 ROM 版(实测:升级后
-          # LuCI 计划任务里看不到 geodata 任务),99_dae_geodata 固件首启自动补回
+          # LuCI 计划任务里看不到 geodata 任务),99_honk_geodata 固件首启自动补回
           mkdir -p files/etc/uci-defaults
-          cp $GITHUB_WORKSPACE/Scripts/99_dae_geodata files/etc/uci-defaults/99_dae_geodata
-          chmod +x files/etc/uci-defaults/99_dae_geodata
-                    
-          #chmod 600 build_dir/target-*/root-*/etc/dae/config.dae
-          #ls -l build_dir/target-*/root-*/etc/dae/config.dae
-          
-          
-#############################测试代码####    
+          cp $GITHUB_WORKSPACE/Scripts/99_honk_geodata files/etc/uci-defaults/99_honk_geodata
+          chmod +x files/etc/uci-defaults/99_honk_geodata
+
+          # init.d/honk 与 config.dae 模板由 package/honk 提供(config.dae 是 conffile)
+          #chmod 600 build_dir/target-*/root-*/etc/honk/config.dae
+          #ls -l build_dir/target-*/root-*/etc/honk/config.dae
+
+
+#############################测试代码####
 
       - name: Compile Firmware
         if: env.WRT_TEST != 'true'
@@ -312,7 +313,7 @@ jobs:
             高通IPQ60XX多机型精简固件包（DAEWRT-MINI）
             适用设备：${{env.WRT_DEVICE}}
             代码来自Davidtall、VIKINGYFY
-            适度精简，确保最大性能发挥，开启内核eBPF，Dae吃鹅优选，建议1GB内存使用（京东云亚瑟为硬改1GB）
+            适度精简，确保最大性能发挥，开启内核eBPF，honk透明代理吃鹅优选，建议1GB内存使用（京东云亚瑟为硬改1GB）
             京东云亚瑟AX1800 Pro刷机前请更换分区表和uboot,参考链接: https://www.right.com.cn/forum/thread-8402269-1-1.html；其余机型请参考各自的刷机教程            
             全系带开源硬件加速。
 

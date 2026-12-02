@@ -142,11 +142,10 @@ uci -q commit dropbear
 exit 0
 EOF
 
-#所有机型:dae 配置文件属主权限(dae 校验 config.dae 含凭据须 0600,
-#包默认 0644 会导致首次启动拒绝,原 workflow 中该修复被注释在错误位置)
-cat > ./files/etc/uci-defaults/99_dae_perm <<'EOF'
+#所有机型:代理配置文件属主权限(含订阅凭据,烧入默认 0644 收紧为 0600)
+cat > ./files/etc/uci-defaults/99_honk_perm <<'EOF'
 #!/bin/sh
-[ -f /etc/dae/config.dae ] && chmod 600 /etc/dae/config.dae
+[ -f /etc/honk/config.dae ] && chmod 600 /etc/honk/config.dae
 exit 0
 EOF
 
