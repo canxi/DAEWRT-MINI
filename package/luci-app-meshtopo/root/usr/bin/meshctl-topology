@@ -59,12 +59,11 @@ client_pairs() {
 
 OWNERS=$(mktemp)   # mac|owner|priority|entry-json,全局唯一归属表
 NODE_MACS=$(mktemp) # 各节点自身桥/MAC,不能当终端显示
-STATIC=$(mktemp)     # mac|ip|name,Controller DHCP 静态指向(dhcp.@host)
-HOST_ROUTE=$(mktemp) # mac|gateway,host 级 dhcp_option 3/option:router 直接覆盖
-HOST_TAG=$(mktemp)   # mac|tag(换行分隔多个),host 引用的标签
-TAG_ROUTE=$(mktemp)  # tag|gateway,tag 段 dhcp_option 3/option:router
+STATIC=$(mktemp)     # mac|ip|name,dhcp-host 静态指向
+HOST_TAG=$(mktemp)   # mac|tag,标签分配(dhcp-mac 分类器 + dhcp-host set:,标签不管哪种 UCI 形态都在生成配置里)
+TAG_ROUTE=$(mktemp)  # tag|gateway,dhcp-option=tag:<tag>,3,<gw>
 OBSERVED=$(mktemp)   # mac|gateway,Agent neigh 实测(手动改网关/标签生效后流量真经该节点)
-OPTIONS=""           # config_list_foreach 暂存
+CONF=$(mktemp)       # dnsmasq 生成配置快照
 
 arp_ip() { # $1=mac -> 最近通信过的 ip(/proc/net/arp 兜底,静态 IP 设备无租约时用)
 	awk -v m="$(printf '%s' "$1" | tr 'A-Z' 'a-z')" \
@@ -72,45 +71,62 @@ arp_ip() { # $1=mac -> 最近通信过的 ip(/proc/net/arp 兜底,静态 IP 设�
 		/proc/net/arp 2>/dev/null
 }
 
-router_from_opts() { # 从 dhcp_option 列表提取网关(option:router 或数字 3)
-	printf '%s\n' "$1" | awk '/^option:router,/{sub(/^option:router,/,"");print;exit}
-		/^3,/{sub(/^3,/,"");print;exit}'
-}
-
-opt_cb() { OPTIONS="$OPTIONS
-$1"; }
-
-tag_list_cb() { TAGS="$TAGS
-$1"; }
-
-static_host_cb() {
-	local cfg=$1 mac ip name m r
-	config_get mac "$cfg" mac ""
-	config_get ip "$cfg" ip ""
-	config_get name "$cfg" name ""
-	[ -z "$mac" ] && return 0
-	if [ -n "$ip" ]; then
-		for m in $mac; do # mac 允许多个(空格分隔)
-			printf '%s|%s|%s\n' "$m" "$ip" "$name" >> "$STATIC"
-		done
-	fi
-	for m in $mac; do
-		OPTIONS=""; config_list_foreach "$cfg" opt_cb
-		r=$(router_from_opts "$OPTIONS")
-		[ -n "$r" ] && printf '%s|%s\n' "$m" "$r" >> "$HOST_ROUTE"
-		TAGS=""; config_list_foreach "$cfg" tag_list_cb
-		[ -n "$TAGS" ] && printf '%s|%s\n' "$m" "$TAGS" >> "$HOST_TAG"
-	done
-}
-
-tag_route_cb() { # config tag 段:具名 section 的 id 即标签名,兼容 option name 写法
-	local cfg=$1 t r
-	config_get t "$cfg" name ""
-	OPTIONS=""; config_list_foreach "$cfg" opt_cb
-	r=$(router_from_opts "$OPTIONS")
-	[ -z "$r" ] && return 0
-	[ -n "$t" ] && [ "$t" != "$cfg" ] && printf '%s|%s\n' "$t" "$r" >> "$TAG_ROUTE"
-	printf '%s|%s\n' "$cfg" "$r" >> "$TAG_ROUTE"
+# ---------- dnsmasq 生成配置 = 唯一事实源 ----------
+# 标签指向的 UCI 形态多样(config tag/config mac 分类器/dhcp-host set:...),
+# 全部最终编译进 /var/etc/dnsmasq.conf.*,直接解析它,不猜用户用了哪种段
+parse_dnsmasq() {
+	cat /var/etc/dnsmasq.conf.* 2>/dev/null > "$CONF"
+	[ -s "$CONF" ] || return 0
+	# dhcp-host=<mac>[,set:<tag>][,<ip>][,<name>][,<leasetime>][,ignore]
+	awk '/^dhcp-host=/{
+		n = split(substr($0, 11), a, ",")
+		mac = ""; ip = ""; name = ""
+		for (i = 1; i <= n; i++) {
+			v = a[i]
+			if (v ~ /^id:/ || v ~ /^(set|tag):/) continue
+			if (v ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { ip = v; continue }
+			if (v ~ /^[0-9a-fA-F][0-9a-fA-F]:/) { mac = tolower(v); continue }
+			if (v == "ignore" || v == "infinite" || v ~ /^[0-9]+[smhdw]?$/) continue
+			name = v
+		}
+		if (mac != "" && ip != "") print mac "|" ip "|" name
+	}' "$CONF" > "$STATIC"
+	# 标签分配:dhcp-mac=<tag>:<mac>[,<mac>...](tag 与首个 MAC 冒号分隔,支持通配符)
+	awk '/^dhcp-mac=/{
+		n = split(substr($0, 10), a, ",")
+		c = index(a[1], ":")
+		if (c == 0) next
+		tag = substr(a[1], 1, c - 1)
+		if (substr(a[1], c + 1) ~ /^[0-9a-fA-F:*]/) print tolower(substr(a[1], c + 1)) "|" tag
+		for (i = 2; i <= n; i++)
+			if (a[i] ~ /^[0-9a-fA-F][0-9a-fA-F:]/) print tolower(a[i]) "|" tag
+	}' "$CONF" >> "$HOST_TAG"
+	awk '/^dhcp-host=/{
+		n = split(substr($0, 11), a, ",")
+		mac = ""; tag = ""
+		for (i = 1; i <= n; i++) {
+			v = a[i]
+			if (v ~ /^(set|tag):/) { tag = substr(v, 5); continue }
+			if (v ~ /^[0-9a-fA-F][0-9a-fA-F]:/) mac = tolower(v)
+		}
+		if (mac != "" && tag != "") print mac "|" tag
+	}' "$CONF" >> "$HOST_TAG"
+	# 网关选项: dhcp-option=tag:<tag>,3,<gw> 与全局 dhcp-option=3,<gw>(option:router 同义)
+	awk '/^dhcp-option=/{
+		n = split(substr($0, 13), a, ",")
+		tag = ""
+		i = 1
+		if (a[1] ~ /^tag:/) { tag = substr(a[1], 5); i = 2 }
+		for (; i < n; i++)
+			if (a[i] == "3" || a[i] == "option:router")
+				if (tag != "") print tag "|" a[i + 1]
+	}' "$CONF" > "$TAG_ROUTE"
+	DEF_ROUTE=$(awk '/^dhcp-option=/{
+		n = split(substr($0, 13), a, ",")
+		if (a[1] ~ /^tag:/) next
+		for (i = 1; i < n; i++)
+			if (a[i] == "3" || a[i] == "option:router") { print a[i + 1]; exit }
+	}' "$CONF")
 }
 
 # 全局归属:无线上报优先于有线;同优先级时优先 Agent(主路由上看到的对端端口不算自己)
@@ -166,16 +182,19 @@ build_owners() {
 				fi
 			fi
 			[ -z "$cip" ] && cip=$(arp_ip "$mac")
-			# 真实网关 = DHCP 实际下发值(host 直发 > host 标签 > lan 默认 > Controller 自身),
+			# 真实网关 = DHCP 实际下发值(标签指向 > 全局默认 > Controller 自身),
 			# 与二层接入位置无关(如经 .2 有线接入但标签指向走代理的 .3)
-			rgw=$(awk -F'|' -v m="$mac" 'tolower($1)==tolower(m){print $2; exit}' "$HOST_ROUTE" 2>/dev/null)
-			if [ -z "$rgw" ]; then
-				ht=$(awk -F'|' -v m="$mac" 'tolower($1)==tolower(m){print $2; exit}' "$HOST_TAG" 2>/dev/null)
-				for t in $ht; do
-					rgw=$(awk -F'|' -v t="$t" 'tolower($1)==tolower(t){print $2; exit}' "$TAG_ROUTE" 2>/dev/null)
-					[ -n "$rgw" ] && break
-				done
-			fi
+			# 标签模式支持 dnsmasq 通配符(52:54:00:*),用 glob 匹配而非等值
+			rgw=""
+			mac=$(printf '%s' "$mac" | tr 'A-Z' 'a-z')
+			while IFS='|' read -r pat t; do
+				[ -n "$pat" ] || continue
+				case "$mac" in
+					$pat)
+						rgw=$(awk -F'|' -v t="$t" 'tolower($1)==tolower(t){print $2; exit}' "$TAG_ROUTE" 2>/dev/null)
+						[ -n "$rgw" ] && break ;;
+				esac
+			done < "$HOST_TAG"
 			[ -z "$rgw" ] && rgw=$DEF_ROUTE
 			[ -z "$rgw" ] && rgw=$CONTROLLER
 			# 实测优先:Agent neigh 里出现过 = 流量真经它转发,盖过配置推导(手动改网关/验证标签生效)
@@ -245,11 +264,7 @@ NET_UP=false
 [ "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" = "true" ] && NET_UP=true
 [ "$NET_UP" != "true" ] && ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && NET_UP=true
 
-config_load dhcp
-config_foreach static_host_cb host
-config_foreach tag_route_cb tag
-OPTIONS=""; config_list_foreach "lan" opt_cb
-DEF_ROUTE=$(router_from_opts "$OPTIONS"); OPTIONS=""
+parse_dnsmasq
 config_load meshtopo
 build_owners
 
@@ -298,7 +313,7 @@ for f in "$STATE_DIR"/*.json; do
 	NODES_JSON="$NODES_JSON${row%%
 }"
 done
-rm -f "$EMITTED" "$OWNERS" "$NODE_MACS" "$STATIC" "$HOST_ROUTE" "$HOST_TAG" "$TAG_ROUTE" "$OBSERVED"
+rm -f "$EMITTED" "$OWNERS" "$NODE_MACS" "$STATIC" "$HOST_TAG" "$TAG_ROUTE" "$OBSERVED" "$CONF"
 
 printf '{"internet":%s,"main":%s,"nodes":[%s],"others":[]}\n' \
 	"$NET_UP" "$MAIN_JSON" "$NODES_JSON"
