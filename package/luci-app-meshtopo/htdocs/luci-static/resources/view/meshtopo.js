@@ -53,6 +53,10 @@ var css = '' +
 	'.mt-dtitle{font-size:13px;font-weight:600;border-bottom:1px dashed #e3e8ee;padding-bottom:6px;margin-bottom:4px}' +
 	'.mt-drow{display:flex;justify-content:space-between;font-size:12px;padding:3px 0}' +
 	'.mt-drow .sig{color:#8a94a3}' +
+	'.mt-list{margin-top:8px;border-top:1px dashed #e3e8ee;padding:5px 2px 2px;text-align:left;font-size:11px}' +
+	'.mt-lrow{display:flex;justify-content:space-between;gap:8px;line-height:1.7;color:#5a6472}' +
+	'.mt-lname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+	'.mt-lrow .r{flex:none;color:#8a94a3}' +
 	'.mt-hint{font-size:12px;color:#8a94a3;margin-top:14px;text-align:center}';
 
 return view.extend({
@@ -100,13 +104,39 @@ return view.extend({
 		return c.signal ? _('无线 · %sdBm').format(c.signal) : _('无线');
 	},
 
+	clientShort: function(c) {
+		if (c.link == 'wired')
+			return c.port || _('有线');
+		return c.signal ? _('无线 %sdBm').format(c.signal) : _('无线');
+	},
+
+	miniList: function(list) {
+		var self = this;
+		var rows = (list || []).map(function(c) {
+			var label = c.ip ? '%s（%s）'.format(c.name || c.ip, c.ip) : (c.name || c.mac || '');
+			var right = self.clientShort(c);
+			if (c.gw)
+				right += ' · ' + _('网关 %s').format(c.gw);
+			return E('div', { 'class': 'mt-lrow' }, [
+				E('span', { 'class': 'mt-lname', 'title': label }, label),
+				E('span', { 'class': 'r' }, right)
+			]);
+		});
+		if (!rows.length)
+			rows = [ E('div', { 'class': 'mt-lrow' }, E('span', {}, _('无在线终端'))) ];
+		return E('div', { 'class': 'mt-list' }, rows);
+	},
+
 	buildDetail: function(title, list) {
 		var self = this;
 		var rows = (list || []).map(function(c) {
 			var label = c.ip ? '%s（%s）'.format(c.name || c.ip, c.ip) : (c.name || c.mac || '');
+			var right = self.clientText(c);
+			if (c.gw)
+				right += ' · ' + _('网关 %s').format(c.gw);
 			return E('div', { 'class': 'mt-drow' }, [
 				E('span', {}, label),
-				E('span', { 'class': 'sig' }, self.clientText(c))
+				E('span', { 'class': 'sig' }, right)
 			]);
 		});
 		if (!rows.length)
@@ -123,7 +153,8 @@ return view.extend({
 			E('div', { 'class': 'mt-cap ' + (isMain ? 'self' : self.capClass(node)) },
 				isMain ? _('主路由 · 控制器') : self.capText(node)),
 			E('div', { 'class': 'mt-name' }, isMain ? (node.name || node.ip) : (node.label || node.ip)),
-			E('div', { 'class': 'mt-ip' }, node.ip)
+			E('div', { 'class': 'mt-ip' }, node.ip),
+			self.miniList(node.detail)
 		]);
 		card.addEventListener('click', function(ev) {
 			ev.stopPropagation();
@@ -200,7 +231,7 @@ return view.extend({
 		}
 
 		wrap.appendChild(E('div', { 'class': 'mt-hint' },
-			_('拓扑由主路由控制器汇总各节点心跳,终端归属来自节点自身上报;不再抓包推断') +
+			_('拓扑由主路由控制器汇总各节点心跳,终端归属来自节点自身上报;网关为 DHCP 实际下发值(含标签动态分配),可能与接入位置不同') +
 			(d.internet === false ? ' · ' + _('外网未连接') : '')));
 		return E('div', { 'class': 'mt-stage' }, [ wrap ]);
 	},

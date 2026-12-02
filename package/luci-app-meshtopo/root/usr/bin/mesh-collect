@@ -170,10 +170,21 @@ BSIG=""
 	fi
 }
 
+# ---------- 本机三层邻居 ----------
+# 终端手动把网关/DNS 指到本机、或标签指向生效后,流量经本节点三层转发,neigh 里必有记录。
+# 只收带 lladdr 的条目(FAILED/INCOMPLETE 无 MAC),排除组播/广播;STALE 是历史活动,由 Controller 侧结合配置推导取舍。
+NEIGH_TMP=$(mktemp)
+ip neigh show 2>/dev/null | awk '$3=="lladdr"{print tolower($4)}' |
+	grep -v -e '^33:33:' -e '^ff:ff:' -e '^01:00:5e:' | sort -u > "$NEIGH_TMP"
+NEIGH_STR=$(tr '\n' ' ' < "$NEIGH_TMP")
+NEIGH_STR=${NEIGH_STR% }
+rm -f "$NEIGH_TMP"
+
 TS=$(date +%s)
-printf '{"name":"%s","ip":"%s","role":"%s","parent":"%s","backhaul":"%s","signal":"%s","mesh_mac":"%s","br_mac":"%s","clients":[%s],"ts":%s}\n' \
+printf '{"name":"%s","ip":"%s","role":"%s","parent":"%s","backhaul":"%s","signal":"%s","mesh_mac":"%s","br_mac":"%s","neigh":"%s","clients":[%s],"ts":%s}\n' \
 	"$(jesc "$NAME")" "$(jesc "$IP")" "$(jesc "$ROLE")" "$(jesc "$GW")" \
-	"$(jesc "$BACKHAUL")" "$(jesc "$BSIG")" "$(jesc "$MESH_MAC")" "$(jesc "$BR_MAC")" "$CLIENT_ENTRIES" "$TS"
+	"$(jesc "$BACKHAUL")" "$(jesc "$BSIG")" "$(jesc "$MESH_MAC")" "$(jesc "$BR_MAC")" \
+	"$(jesc "$NEIGH_STR")" "$CLIENT_ENTRIES" "$TS"
 
 rm -f "$SEEN"
 exit 0
