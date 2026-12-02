@@ -28,9 +28,9 @@ jobs:
         uses: ophub/delete-releases-workflows@main
         with:
           gh_token: ${{secrets.GITHUB_TOKEN}}
-          delete_releases: true
-          releases_keep_latest: ${{inputs.NUMBER || '0'}}
-          delete_tags: true
+          # WRT-CORE 已改为固定tag滚动发布（每机型只有一条Release，自动覆盖），无需再清理Release
+          delete_releases: false
+          delete_tags: false
           delete_workflows: true
           workflows_keep_day: 0
 

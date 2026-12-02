@@ -296,10 +296,17 @@ jobs:
             make clean -j$(nproc)
           fi
 
+      - name: Delete Old Release
+        run: |
+          TAG="${{env.CI_NAME}}-${{env.WRT_CONFIG}}-${{env.WRT_DEVICE}}"
+          gh release delete "$TAG" --cleanup-tag -y || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Release Firmware
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{env.CI_NAME}}-${{env.WRT_CONFIG}}-${{env.WRT_DEVICE}}_${{env.WRT_DATE}}
+          tag_name: ${{env.CI_NAME}}-${{env.WRT_CONFIG}}-${{env.WRT_DEVICE}}
           files: ./wrt/upload/*.*
           body: |
             高通IPQ60XX多机型精简固件包（DAEWRT-MINI）
