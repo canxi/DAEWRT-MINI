@@ -28,6 +28,16 @@ define Package/honk/conffiles
 /etc/honk/config.dae
 endef
 
+# 二进制由 CI 预编译下发(WRT-CORE.yml 下载 honk-core 覆盖 files/usr/bin/honk-core,
+# 构建 files/ 目录整体并入 rootfs),本包只安装 init/配置/自愈脚本,无源码可编译。
+# 不空覆盖 Build/Compile 时,构建系统会在空的 build_dir/honk-$(PKG_VERSION) 里
+# 跑默认 make,报 "No targets specified and no makefile found" 直接构建失败。
+define Build/Prepare
+endef
+
+define Build/Compile
+endef
+
 define Package/honk/install
 	$(INSTALL_DIR) $(1)/etc/honk $(1)/etc/init.d $(1)/usr/bin
 	$(INSTALL_BIN) ./files/etc/init.d/honk $(1)/etc/init.d/
