@@ -126,3 +126,7 @@ CONFIG_PACKAGE_bind-nslookup=y
 CONFIG_PACKAGE_usteer=y
 CONFIG_PACKAGE_luci-app-usteer=y
 CONFIG_PACKAGE_luci-app-meshtopo=y
+# 网关分流(验证期临时接在本机:哑节点上可验证包安装/页面/apply 流程,
+# 但 DHCP 不在本机,分流不实际生效,不存在写坏主路由 DHCP 的失联风险;
+# 实机验证包无问题后把此行移到 GENERAL-jdcloud_re-cs-02.txt 再真正启用,详见 docs 4.1)
+CONFIG_PACKAGE_luci-app-gwswitch=y

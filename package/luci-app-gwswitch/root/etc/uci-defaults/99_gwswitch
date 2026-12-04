@@ -1,0 +1,8 @@
+#!/bin/sh
+# 首次启动:启用 gwswitch 配置编译服务(开机时幂等 apply,与 gwswitch UCI 保持一致)
+[ -x /etc/init.d/gwswitch ] && /etc/init.d/gwswitch enable >/dev/null 2>&1
+
+# 清除 LuCI 菜单缓存,使新页面立即生效
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache /tmp/luci-modulecache.* >/dev/null 2>&1
+
+exit 0

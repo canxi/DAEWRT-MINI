@@ -1,0 +1,15 @@
+{
+	"admin/gwswitch": {
+		"title": "网关分流",
+		"order": 86,
+		"action": {
+			"type": "view",
+			"path": "gwswitch"
+		},
+		"depends": {
+			"uci": {
+				"gwswitch": true
+			}
+		}
+	}
+}

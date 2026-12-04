@@ -1,0 +1,216 @@
+#!/bin/sh /etc/rc.common
+# gwswitch 网关分流
+#
+# 按 MAC 把指定设备的 DHCP 网关/DNS 指向旁路网关。
+# 底层为 dnsmasq tag 机制(纯配置编译,无常驻进程):
+#   dhcp@host 'gwswitch'      list mac(设备清单,支持 OUI 通配 *) + list tag
+#                             -> dhcp-host=<macs>,set:gwswitch_tag,gwswitch
+#   dhcp@tag  'gwswitch_tag'  list dhcp_option
+#                             -> dhcp-option=tag:gwswitch_tag,3,<gw> / ,6,<dns>
+# 该生成形态与 meshtopo 的 meshctl-topology 解析兼容,
+# 拓扑页可直接观测设备实际网关。仅主路由(DHCP 所在机)实际生效。
+
+START=20
+STOP=90
+
+GW_HOST_SEC="gwswitch"       # /etc/config/dhcp 内承载设备清单的 host 段(命名段)
+GW_TAG_SEC="gwswitch_tag"    # /etc/config/dhcp 内承载网关/DNS 选项的 tag 段(段名即 dnsmasq tag 名)
+DNSMASQ_CONF="/var/etc/dnsmasq.conf."
+
+gw_log() {
+	logger -t gwswitch "$1"
+}
+
+# MAC 格式:6 段冒号分隔,每段 2 位 hex 或 *(OUI 通配,交 dnsmasq glob 匹配)
+gw_mac_valid() {
+	case "$1" in
+		[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+gw_ip_valid() {
+	local a b c d rest
+	case "$1" in
+		''|.*|*[!0-9.]*) return 1 ;;
+	esac
+	IFS=. read -r a b c d rest <<EOF
+$1
+EOF
+	case "$a$b$c$d" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ -n "$rest" ] && return 1
+	[ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+	return 0
+}
+
+# 读取 gwswitch UCI 到全局变量
+gw_conf() {
+	config_load gwswitch
+	config_get GW_ENABLED config enabled 0
+	config_get GW_GW config gateway ""
+	config_get GW_DNS config dns ""
+	[ -z "$GW_DNS" ] && GW_DNS="$GW_GW"
+}
+
+# 汇总 device 段 MAC 清单(去重、小写、跳过无效项并记日志)
+gw_macs() {
+	local MACS="" mac lower
+	device_cb() {
+		config_get mac "$1" mac ""
+		[ -n "$mac" ] || return 0
+		gw_mac_valid "$mac" || {
+			gw_log "跳过无效 MAC: $mac"
+			return 0
+		}
+		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+		case " $MACS " in
+			*" $lower "*) ;;
+			*) MACS="$MACS $lower" ;;
+		esac
+	}
+	config_foreach device_cb device
+	printf '%s' "$MACS"
+}
+
+gw_macs_count() {
+	set -- $1
+	echo "$#"
+}
+
+# dnsmasq 生成配置里是否已有期望的 tag 选项(编译成功校验)
+gw_compiled() {
+	local opt
+	opt=$(grep -h -m1 "^dhcp-option=tag:$GW_TAG_SEC,3," $DNSMASQ_CONF* 2>/dev/null)
+	[ "$opt" = "dhcp-option=tag:$GW_TAG_SEC,3,$GW_GW" ] || return 1
+	opt=$(grep -h -m1 "^dhcp-option=tag:$GW_TAG_SEC,6," $DNSMASQ_CONF* 2>/dev/null)
+	[ "$opt" = "dhcp-option=tag:$GW_TAG_SEC,6,$GW_DNS" ] || return 1
+	return 0
+}
+
+# 删除 dhcp 内两段并 reload,全部设备回归默认网关
+gw_cleanup() {
+	uci -q delete dhcp."$GW_HOST_SEC"
+	uci -q delete dhcp."$GW_TAG_SEC"
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+}
+
+apply() {
+	gw_conf
+
+	if [ "$GW_ENABLED" != "1" ]; then
+		gw_cleanup
+		gw_log "已禁用:清除分流配置,全部设备走默认网关"
+		return 0
+	fi
+
+	gw_ip_valid "$GW_GW" || {
+		gw_log "旁路网关地址无效('$GW_GW'),本次不改动 dnsmasq"
+		return 1
+	}
+	gw_ip_valid "$GW_DNS" || {
+		gw_log "旁路 DNS 地址无效('$GW_DNS'),本次不改动 dnsmasq"
+		return 1
+	}
+
+	local MACS
+	MACS=$(gw_macs)
+	[ "$(gw_macs_count "$MACS")" -gt 0 ] || {
+		gw_cleanup
+		gw_log "设备清单为空:清除分流配置,全部设备走默认网关"
+		return 0
+	}
+
+	# 重建 dhcp 内两段:先删后建保证幂等,历史残留选项不会累计
+	uci -q delete dhcp."$GW_HOST_SEC"
+	uci set dhcp."$GW_HOST_SEC"=host
+	uci set dhcp."$GW_HOST_SEC".name='gwswitch'
+	for m in $MACS; do
+		uci add_list dhcp."$GW_HOST_SEC".mac="$m"
+	done
+	uci add_list dhcp."$GW_HOST_SEC".tag="$GW_TAG_SEC"
+
+	uci -q delete dhcp."$GW_TAG_SEC"
+	uci set dhcp."$GW_TAG_SEC"=tag
+	uci add_list dhcp."$GW_TAG_SEC".dhcp_option="3,$GW_GW"
+	uci add_list dhcp."$GW_TAG_SEC".dhcp_option="6,$GW_DNS"
+
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+
+	if gw_compiled; then
+		gw_log "已下发 $(gw_macs_count "$MACS") 台设备 -> 网关 $GW_GW / DNS $GW_DNS(新接入即时生效;已在线设备等待续租,或在页面点强制生效)"
+		return 0
+	else
+		gw_log "dnsmasq 配置编译校验失败,可手动执行 /etc/init.d/dnsmasq restart 兜底"
+		return 1
+	fi
+}
+
+# 对清单内在线无线终端踢线重连(deauth 后禁连期 0,立即重连即新 DHCP 请求,新网关立即生效)
+kick() {
+	gw_conf
+	[ "$GW_ENABLED" = "1" ] || { gw_log "功能未启用,不执行踢线"; echo "kicked=-1"; return 1; }
+
+	local MACS
+	MACS=$(gw_macs)
+	[ "$(gw_macs_count "$MACS")" -gt 0 ] || { gw_log "设备清单为空"; echo "kicked=-1"; return 1; }
+
+	local obj json addr lower m hit=0
+	for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
+		json=$(ubus call "$obj" get_clients 2>/dev/null) || continue
+		for addr in $(jsonfilter -s "$json" -e '@.clients[*].addr' 2>/dev/null); do
+			[ -n "$addr" ] || continue
+			lower=$(printf '%s' "$addr" | tr 'A-F' 'a-f')
+			for m in $MACS; do
+				[ "$lower" = "$m" ] || continue
+				ubus call "$obj" del_client "{\"addr\":\"$addr\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1 \
+					&& hit=$((hit + 1))
+			done
+		done
+	done
+
+	gw_log "踢线完成: $hit 台设备已断开,重连后将按新网关重新获取配置"
+	echo "kicked=$hit"
+	return 0
+}
+
+status() {
+	gw_conf
+	local MACS
+	MACS=$(gw_macs)
+	echo "enabled=$GW_ENABLED"
+	echo "gateway=${GW_GW:-}"
+	echo "dns=${GW_DNS:-}"
+	echo "devices=$(gw_macs_count "$MACS")"
+	if [ "$GW_ENABLED" = "1" ] \
+		&& [ "$(gw_macs_count "$MACS")" -gt 0 ] \
+		&& gw_ip_valid "$GW_GW" \
+		&& gw_compiled; then
+		echo "compiled=1"
+	else
+		echo "compiled=0"
+	fi
+	return 0
+}
+
+start() {
+	apply
+}
+
+stop() {
+	gw_cleanup
+	gw_log "已停止:恢复默认网关下发"
+}
+
+restart() {
+	apply
+}
+
+EXTRA_COMMANDS="apply status kick"
+EXTRA_HELP=" \
+	apply	重建 dnsmasq tag 配置并 reload
+	status	输出当前配置与编译状态
+	kick	踢线强制清单内在线设备重连(立即应用新网关)"

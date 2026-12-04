@@ -203,7 +203,7 @@ build_owners() {
 			[ "$name" = "*" ] && name=""
 			[ -z "$name" ] && name=$cip
 			[ -z "$name" ] && name=$mac
-			entry="{\"name\":\"$(jesc "$name")\",\"ip\":\"$(jesc "$cip")\",\"signal\":\"$(jesc "$sig")\",\"gw\":\"$(jesc "$rgw")\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
+			entry="{\"name\":\"$(jesc "$name")\",\"mac\":\"$(jesc "$mac")\",\"observed\":\"$([ -n "$ogw" ] && printf 1 || printf 0)\",\"ip\":\"$(jesc "$cip")\",\"signal\":\"$(jesc "$sig")\",\"gw\":\"$(jesc "$rgw")\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
 			old=$(awk -F'|' -v m="$mac" '$1==m{print $2 "|" $3; exit}' "$OWNERS" 2>/dev/null)
 			if [ -n "$old" ]; then
 				oldowner=${old%%|*}; oldprio=${old#*|}

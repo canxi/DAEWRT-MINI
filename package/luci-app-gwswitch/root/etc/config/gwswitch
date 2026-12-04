@@ -1,0 +1,16 @@
+# 网关分流(gwswitch)配置
+#
+# 按 MAC 把指定设备的 DHCP 网关/DNS 指向旁路网关:
+# 命中下方 device 清单的客户端,dnsmasq 在分配/续租时下发
+# option 3(网关)= gateway、option 6(DNS)= dns(dns 留空则与网关相同);
+# 未命中的客户端继续使用主路由默认网关。
+#
+# 注意:DHCP 选项仅在新租约/续租时重新下发,已在线设备需等待续租,
+# 或在页面上点"强制生效"踢线重连。MAC 支持 OUI 通配(如 52:54:00:*)。
+
+config gwswitch 'config'
+	option enabled '1'
+	# 旁路网关地址(必填,通常为旁路由 LAN IP)
+	option gateway '192.168.68.3'
+	# 旁路 DNS 地址(留空 = 与网关相同;DNS 必须随网关一起切换,否则域名分流失效)
+	option dns ''

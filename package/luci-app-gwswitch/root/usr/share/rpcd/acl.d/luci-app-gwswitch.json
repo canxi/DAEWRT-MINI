@@ -1,0 +1,24 @@
+{
+	"luci-app-gwswitch": {
+		"description": "Grant access to gwswitch per-device gateway steering",
+		"read": {
+			"uci": [ "gwswitch" ],
+			"file": {
+				"/usr/bin/meshctl-topology": [ "exec" ],
+				"/etc/init.d/gwswitch": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "gwswitch" ],
+			"file": {
+				"/etc/init.d/gwswitch": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}
