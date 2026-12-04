@@ -84,42 +84,15 @@ group {
 }
 
 routing {
-    ##### 本机回环 #####
     dip(127.0.0.0/8) -> direct(must)
-
-    ##### 组播最先放行(否则 v6 组播 mDNS 会被下面的 v6 block 误杀,AirPlay/投屏会发现不了设备)#####
     dip(224.0.0.0/4, 'ff00::/8') -> direct
-
-    ##### 局域网直连(192.168.68.0/24 已含于 private,不单独列)#####
     dip(geoip: private) -> direct
 
-    domain(canxi.cc) -> direct
-
-    ##### 无 v6 环境:其余 v6 一律 block,客户端自动回退 v4(家宽有可用 v6 就删这行)#####
-    dip('::/0') -> block
-
-    ##### (可选)PT 下载机整机直连:盖住 peer 裸 IP 流量,二选一 #####
-    # sip(192.168.68.50) -> direct
-    # mac('AA:BB:CC:DD:EE:FF') -> direct
-
-    ##### PT 站/tracker/公共 tracker 直连 #####
-    # 必须放在下面 gfw/geolocation-!cn 之前(PT 域名很多同时挂在代理列表,谁在前谁赢)
-    # 依赖 Loyalsoldier dat 的 CATEGORY-PT;若换 v2fly 官方 dat 必须删这两行
-    domain(geosite: category-pt) -> direct
-    domain(geosite: category-public-tracker) -> direct
-    # 境外 PT 直连太慢的话,取消下一行(放在 category-pt 之前才生效)
-    # domain(geosite: category-pt@!cn) -> proxy
-
-    ##### 大陆白名单(放代理规则前:多数流量命中即返回,匹配更快)#####
+    # 大陆白名单
     domain(geosite: cn, geosite: china-list) -> direct
     dip(geoip: cn) -> direct
 
-    ##### 海外代理(geolocation-!cn 已含 youtube/google/openai/github/netflix/microsoft 等全部分项,不逐条列)#####
-    domain(geosite: gfw, geosite: geolocation-!cn) -> proxy
-    # Telegram 语音/图片走硬编码 IP,域名规则盖不住(依赖 Loyalsoldier geoip 的 telegram 段)
-    dip(geoip: telegram) -> proxy
-
-    ##### 兜底 #####
+    # 其余按需自行添加(PT 直连/Telegram/v6 block 等)
     fallback: proxy
 }
 
