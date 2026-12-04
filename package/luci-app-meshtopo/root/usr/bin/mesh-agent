@@ -1,6 +1,8 @@
 #!/bin/sh
 # mesh-agent - 每轮采集本机事实并上报 Controller
 # 与主流私有 Mesh 的 Agent 心跳同构:只 POST 自己的状态,不探测别的节点。
+# 响应中可携带 Controller 下发的踢线指令(网关分流"强制生效"经心跳转发),
+# 收到后对本机 AP 客户端执行 del_client,设备重连即按新网关重新获取 DHCP 配置。
 
 INTERVAL=$(uci -q get meshtopo.@config[0].interval 2>/dev/null)
 [ -z "$INTERVAL" ] && INTERVAL=5
@@ -9,13 +11,36 @@ CONTROLLER=$(uci -q get meshtopo.@config[0].controller 2>/dev/null)
 TOKEN=$(uci -q get meshtopo.@config[0].token 2>/dev/null)
 [ -z "$TOKEN" ] && TOKEN=daewrt-mesh-2026
 
+# 本机踢线:遍历 hostapd AP 客户端(get_clients 的 clients 为字典,key 即 MAC),
+# 命中指令清单即 del_client(deauth 后 0 禁连期,立即重连)
+mesh_kick() {
+	local obj json addr lower
+	for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
+		json=$(ubus call "$obj" get_clients 2>/dev/null) || continue
+		for addr in $(printf '%s' "$json" | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}'); do
+			lower=$(printf '%s' "$addr" | tr 'A-F' 'a-f')
+			for kmac in "$@"; do
+				[ "$lower" = "$kmac" ] || continue
+				ubus call "$obj" del_client "{\"addr\":\"$addr\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1 \
+					&& logger -t mesh-agent "踢线指令已执行: $lower 将重连并重新获取 DHCP 配置"
+			done
+		done
+	done
+}
+
 while :; do
 	report=$(/usr/bin/mesh-collect 2>/dev/null)
 	if [ -n "$report" ] && command -v base64 >/dev/null 2>&1; then
 		encoded=$(printf '%s' "$report" | base64 2>/dev/null | tr -d '\n')
-		[ -n "$encoded" ] && wget -q -O /dev/null \
+		[ -n "$encoded" ] && wget -q -O /tmp/.mesh_agent_resp \
 			--post-data="data=$encoded&token=$TOKEN" \
 			"http://$CONTROLLER/cgi-bin/meshagent" >/dev/null 2>&1
+		# 消费响应中的踢线指令(仅接受合法 MAC 形态,防止响应内容被当命令执行)
+		if [ -s /tmp/.mesh_agent_resp ]; then
+			kicks=$(grep -oE '"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}"' /tmp/.mesh_agent_resp 2>/dev/null | tr -d '"' | sort -u)
+			[ -n "$kicks" ] && mesh_kick $kicks
+		fi
+		rm -f /tmp/.mesh_agent_resp
 	fi
 	sleep "$INTERVAL"
 done

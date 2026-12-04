@@ -48,5 +48,21 @@ tmp=$(mktemp /tmp/meshtopo/nodes/.tmp.XXXXXX)
 printf '%s\n' "$json" > "$tmp"
 mv -f "$tmp" "/tmp/meshtopo/nodes/$safe.json" 2>/dev/null || rm -f "$tmp"
 
-printf 'Status: 200\nContent-Type: text/plain\n\nOK\n'
+printf 'Status: 200\nContent-Type: application/json\n\n'
+# 响应可携带网关分流踢线指令(/tmp/gwswitch_kicks/<节点ip>,由 gwswitch kick 写入):
+# Agent 端 mesh-agent 解析 kicks 并本地 del_client;消费即删,旧版 Agent 忽略未知字段不受影响
+if [ -s "/tmp/gwswitch_kicks/$ip" ]; then
+	printf '{"ok":1,"kicks":['
+	first=1
+	while read -r kmac; do
+		[ -n "$kmac" ] || continue
+		[ "$first" = 1 ] || printf ','
+		printf '"%s"' "$kmac"
+		first=0
+	done < "/tmp/gwswitch_kicks/$ip"
+	printf ']}\n'
+	rm -f "/tmp/gwswitch_kicks/$ip"
+else
+	printf '{"ok":1}\n'
+fi
 exit 0

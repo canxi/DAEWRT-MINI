@@ -150,6 +150,8 @@ apply() {
 }
 
 # 对清单内在线无线终端踢线重连(deauth 后禁连期 0,立即重连即新 DHCP 请求,新网关立即生效)
+# 设备可能挂在 Mesh 哑节点(本机 hostapd 看不到),本机踢不到的设备经 meshtopo 心跳响应
+# 下发踢线指令(/tmp/gwswitch_kicks/<节点ip>),Agent 端 mesh-agent 解析响应后本地执行。
 kick() {
 	gw_conf
 	[ "$GW_ENABLED" = "1" ] || { gw_log "功能未启用,不执行踢线"; echo "kicked=-1"; return 1; }
@@ -158,11 +160,15 @@ kick() {
 	MACS=$(gw_macs)
 	[ "$(gw_macs_count "$MACS")" -gt 0 ] || { gw_log "设备清单为空"; echo "kicked=-1"; return 1; }
 
-	local obj json addr lower m hit=0
+	local obj json addr lower m hit=0 fwd=0 njson nnode
+	mkdir -p /tmp/gwswitch_kicks
+	rm -f /tmp/gwswitch_kicks/*
+
+	# 本机 AP 上的客户端直接踢(hostapd ubus get_clients 的 clients 为字典,key 即 MAC,
+	# 直接正则提取,不依赖 jsonfilter 的数组遍历)
 	for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
 		json=$(ubus call "$obj" get_clients 2>/dev/null) || continue
-		for addr in $(jsonfilter -s "$json" -e '@.clients[*].addr' 2>/dev/null); do
-			[ -n "$addr" ] || continue
+		for addr in $(printf '%s' "$json" | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}'); do
 			lower=$(printf '%s' "$addr" | tr 'A-F' 'a-f')
 			for m in $MACS; do
 				[ "$lower" = "$m" ] || continue
@@ -172,8 +178,27 @@ kick() {
 		done
 	done
 
-	gw_log "踢线完成: $hit 台设备已断开,重连后将按新网关重新获取配置"
-	echo "kicked=$hit"
+	# 其余设备:按 meshtopo 心跳数据定位所在节点,写入踢线指令文件(由心跳响应下发)
+	for m in $MACS; do
+		for njson in /tmp/meshtopo/nodes/*.json; do
+			[ -f "$njson" ] || continue
+			grep -qi "$m" "$njson" 2>/dev/null || continue
+			nnode=$(jsonfilter -s "$(cat "$njson")" -e '@.ip' 2>/dev/null)
+			[ -n "$nnode" ] || continue
+			printf '%s\n' "$m" >> "/tmp/gwswitch_kicks/$nnode"
+			fwd=$((fwd + 1))
+		done
+	done
+
+	if [ "$fwd" -gt 0 ]; then
+		gw_log "踢线完成: 本机 $hit 台已断开,转发 $fwd 台踢线指令到节点(心跳下发,数秒内生效)"
+		echo "kicked=$hit"
+		echo "forwarded=$fwd"
+	else
+		gw_log "踢线完成: $hit 台设备已断开,重连后将按新网关重新获取配置"
+		echo "kicked=$hit"
+		echo "forwarded=0"
+	fi
 	return 0
 }
 

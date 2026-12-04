@@ -3,33 +3,8 @@
 		"title": "网关分流",
 		"order": 40,
 		"action": {
-			"type": "tabs"
-		},
-		"depends": {
-			"uci": {
-				"gwswitch": true
-			}
-		}
-	},
-	"admin/network/gwswitch/overview": {
-		"title": "设备分流",
-		"order": 10,
-		"action": {
 			"type": "view",
-			"path": "gwswitch/overview"
-		},
-		"depends": {
-			"uci": {
-				"gwswitch": true
-			}
-		}
-	},
-	"admin/network/gwswitch/settings": {
-		"title": "基本设置",
-		"order": 20,
-		"action": {
-			"type": "view",
-			"path": "gwswitch/settings"
+			"path": "gwswitch"
 		},
 		"depends": {
 			"uci": {

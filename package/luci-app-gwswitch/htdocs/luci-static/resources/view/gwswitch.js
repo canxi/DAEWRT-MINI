@@ -32,20 +32,26 @@ function macValid(mac) {
 	return /^(?:[0-9a-fA-F*]{2}:){5}[0-9a-fA-F*]{2}$/.test(mac || '');
 }
 
-return view.extend({
-	/* 保存前:把在线设备勾选差异落成 UCI device 段增删,再走标准保存/应用 */
-	handleSaveApply: function(ev, mode) {
-		var self = this;
+/* Map 实例级保存钩子:收集 UI 值入暂存(commit)后直接落盘并跑 init.d apply,
+ * 不走 Map 自带的应用对话框(其 promise resolve 时机不可控且失败静默) */
+function mapSaveHandler(view, extraPreSave) {
+	return function(ev, mode) {
+		if (extraPreSave)
+			extraPreSave();
 
-		self.applyCheckboxes();
-
-		return this.super('handleSaveApply', [ev, mode]).then(function() {
+		return this.save(null, true).then(function() {
+			return ui.changes.apply(false);
+		}).then(function() {
 			return fs.exec(GW_INIT, ['apply']).catch(function() {});
 		}).then(function() {
-			return self.refreshDevices();
+			return view.refreshDevices();
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, _('保存/应用失败: %s').format(e.message ? e.message : e)), 'error');
 		});
-	},
+	};
+}
 
+return view.extend({
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(fs.exec(GW_INIT, ['status']), null),
@@ -142,7 +148,12 @@ return view.extend({
 				return;
 			}
 
-			ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备,终端将自动重连并获取新网关(数秒内生效)。').format(st.kicked)), 'info');
+			var fwd = parseInt(st.forwarded || '0', 10) || 0;
+			if (fwd > 0) {
+				ui.addNotification(null, E('p', {}, _('本机踢线 %s 台,另已向设备所在节点转发 %d 台踢线指令(经 Mesh 心跳下发,数秒内自动断开重连)。').format(st.kicked, fwd)), 'info');
+			} else {
+				ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备,终端将自动重连并获取新网关(数秒内生效)。').format(st.kicked)), 'info');
+			}
 
 			/* LuCI poll 模块无 schedule 方法,改用延时刷新(poll 循环本身也在跑) */
 			window.setTimeout(L.bind(self.refreshDevices, self), 5000);
@@ -243,7 +254,6 @@ return view.extend({
 
 		var rows = sorted.map(function(dev) {
 			var checked = !!(dev.mac && configured[dev.mac]);
-
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, dev.name || '-'),
 				E('td', { 'class': 'td' }, dev.ip || '-'),
@@ -265,19 +275,18 @@ return view.extend({
 			]);
 		});
 
-		return E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, _('设备名')),
-				E('th', { 'class': 'th' }, _('IP 地址')),
-				E('th', { 'class': 'th' }, _('MAC 地址')),
-				E('th', { 'class': 'th' }, _('信号')),
-				E('th', { 'class': 'th' }, _('接入节点')),
-				E('th', { 'class': 'th' }, _('当前网关')),
-				E('th', { 'class': 'th' }, _('分流状态')),
-				E('th', { 'class': 'th' }, _('走旁路'))
-			]),
-			rows
+		var titles = E('tr', { 'class': 'tr table-titles' }, [
+			E('th', { 'class': 'th' }, _('设备名')),
+			E('th', { 'class': 'th' }, _('IP 地址')),
+			E('th', { 'class': 'th' }, _('MAC 地址')),
+			E('th', { 'class': 'th' }, _('信号')),
+			E('th', { 'class': 'th' }, _('接入节点')),
+			E('th', { 'class': 'th' }, _('当前网关')),
+			E('th', { 'class': 'th' }, _('分流状态')),
+			E('th', { 'class': 'th' }, _('走旁路'))
 		]);
+
+		return E('table', { 'class': 'table' }, [titles].concat(rows));
 	},
 
 	updateNode: function(id, node) {
@@ -309,6 +318,24 @@ return view.extend({
 		}, self)).catch(function() {});
 	},
 
+	/* 页内 tab 切换(本 LuCI 版本菜单 JSON 不支持 tabs action,改为视图内按钮式标签) */
+	switchTab: function(target) {
+		var tabs = ['gwswitch-tab-overview', 'gwswitch-tab-settings'];
+
+		this.activeTab = target;
+
+		tabs.forEach(function(id) {
+			var pane = document.getElementById(id);
+			var btn = document.getElementById(id + '-btn');
+			var on = (id === target);
+
+			if (pane)
+				pane.style.display = on ? '' : 'none';
+			if (btn)
+				btn.className = on ? 'cbi-button cbi-button-action' : 'cbi-button';
+		});
+	},
+
 	render: function(data) {
 		var self = this;
 		var st = parseKV(data[0]);
@@ -318,6 +345,7 @@ return view.extend({
 		self.topoDevices = topoDevices;
 		self.pending = {};
 		self.deviceNames = {};
+		self.activeTab = 'gwswitch-tab-overview';
 
 		var actionNode = E('div', { 'class': 'cbi-page-actions' }, [
 			E('button', {
@@ -347,10 +375,11 @@ return view.extend({
 						'当前仍可在下方清单中手动添加 MAC。'))
 		]);
 
-		var m = new form.Map('gwswitch', null,
+		/* Tab 1:设备分流(状态 + 开关 + 在线设备 + 分流清单) */
+		var m1 = new form.Map('gwswitch', null,
 			_('勾选设备走旁路网关,或在清单中手动添加;旁路网关地址等固定参数请切到「基本设置」标签页。'));
 
-		var ds = m.section(form.GridSection, 'device', _('分流设备清单'),
+		var ds = m1.section(form.GridSection, 'device', _('分流设备清单'),
 			_('在线设备的勾选保存后汇总到这里;也可手动添加离线设备 MAC(支持 OUI 通配,如 52:54:00:*)。'));
 		ds.addremove = true;
 		ds.anonymous = true;
@@ -370,17 +399,69 @@ return view.extend({
 			_('仅页面展示,可选'));
 		o.rmempty = true;
 
-		return m.render().then(function(node) {
-			poll.add(L.bind(self.refreshDevices, self), 10);
+		/* 保存按钮属于 Map 实例:覆盖实例级 handleSaveApply(挂 apply + 刷新) */
+		m1.handleSaveApply = mapSaveHandler(self, function() { self.applyCheckboxes(); });
 
-			return E('div', {}, [
+		/* Tab 2:基本设置(配置一次后不常动) */
+		var m2 = new form.Map('gwswitch', null,
+			_('旁路网关地址等固定参数,设置一次后通常不再改动;日常查看与设备勾选请用「设备分流」标签页。保存并应用后自动重编译 dnsmasq 分流配置。'));
+
+		var s = m2.section(form.NamedSection, 'config', 'gwswitch', _('基本设置'));
+		s.addremove = false;
+
+		o = s.option(form.Flag, 'enabled', _('启用网关分流'),
+			_('总开关;关闭并保存后自动清除 dnsmasq 分流配置,全部设备回归默认网关。也可在「设备分流」页顶部开关直接切换'));
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'gateway', _('旁路网关地址'),
+			_('例如 192.168.68.3(旁路由 LAN IP)'));
+		o.rmempty = false;
+		o.datatype = 'ip4addr';
+		o.placeholder = '192.168.68.3';
+
+		o = s.option(form.Value, 'dns', _('旁路 DNS 地址'),
+			_('留空则与网关相同;DNS 必须与网关一起切换,否则域名分流只剩嗅探兜底'));
+		o.rmempty = true;
+		o.datatype = 'ip4addr';
+		o.placeholder = _('(与网关相同)');
+
+		m2.handleSaveApply = mapSaveHandler(self, null);
+
+		return Promise.all([m1.render(), m2.render()]).then(function(nodes) {
+			var tabDefs = [
+				{ id: 'gwswitch-tab-overview', label: _('设备分流') },
+				{ id: 'gwswitch-tab-settings', label: _('基本设置') }
+			];
+
+			var tabBar = E('div', { 'style': 'display:flex;gap:8px;margin-bottom:1em;padding-top:1em' }, tabDefs.map(function(t) {
+				var active = t.id === self.activeTab;
+				return E('button', {
+					'id': t.id + '-btn',
+					'class': active ? 'cbi-button cbi-button-action' : 'cbi-button',
+					'click': function(ev) {
+						ev.preventDefault();
+						self.switchTab(t.id);
+					}
+				}, t.label);
+			}));
+
+			var tabOverview = E('div', { 'id': 'gwswitch-tab-overview' }, [
 				E('div', { 'class': 'cbi-map', 'id': 'gwswitch-status' }, [
 					E('h2', {}, _('当前状态')),
 					self.buildStatusTable(st)
 				]),
 				topoNode,
-				node
+				nodes[0]
 			]);
+
+			var tabSettings = E('div', {
+				'id': 'gwswitch-tab-settings',
+				'style': 'display:none'
+			}, [ nodes[1] ]);
+
+			poll.add(L.bind(self.refreshDevices, self), 10);
+
+			return E('div', {}, [ tabBar, tabOverview, tabSettings ]);
 		});
 	}
 });
