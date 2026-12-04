@@ -4,7 +4,6 @@
 		"read": {
 			"uci": [ "gwswitch" ],
 			"file": {
-				"/usr/bin/meshctl-topology": [ "exec" ],
 				"/etc/init.d/gwswitch": [ "exec" ]
 			},
 			"ubus": {
