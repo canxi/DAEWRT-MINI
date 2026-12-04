@@ -182,24 +182,12 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add daeuniverse feed & honk build env
+      - name: honk build env (rust toolchain + bpf-linker)
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
           cd ./wrt/
-          # 官方 daeuniverse feed(根目录即 OpenWrt feed): honk(源码构建) + luci-app-honk
-          # + luci-lib-daeuniverse + vmlinux-btf-builtin(内核自带 BTF 时的依赖替身)
-          # 注意: feeds.conf 存在时完全取代 feeds.conf.default,须先复制再追加
-          FEED_LINE='src-git daeuniverse https://github.com/daeuniverse/openwrt-packages.git;main'
-          if [ -f feeds.conf ]; then
-            grep -q daeuniverse feeds.conf || echo "$FEED_LINE" >> feeds.conf
-          else
-            cp feeds.conf.default feeds.conf
-            echo "$FEED_LINE" >> feeds.conf
-          fi
-          ./scripts/feeds update daeuniverse
-          ./scripts/feeds install honk luci-app-honk
-          # honk 包从 Rust 源码构建,按官方说明把源码树放到包目录 src/(pinned tag,升级 honk 改这里)
-          git clone --depth 1 --branch v0.1.0-beta.7 https://github.com/daeuniverse/honk feeds/daeuniverse/honk/src
+          # 包获取(官方 daeuniverse/openwrt-packages + honk 源码树)由 Packages.sh 的
+          # UPDATE_PACKAGE 统一管理,与原版第三方包方式一致;本步骤只准备主机构建环境
           # Rust 工具链: honk-core 用 stable 1.100.0(rust-toolchain.toml),
           # eBPF 子 crate 用 nightly-2026-10-20(crates/honk-ebpf/rust-toolchain.toml,需 rust-src+llvm-tools)
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
@@ -246,7 +234,7 @@ jobs:
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
           cd ./wrt/
-          # honk 核心由官方包从源码构建(见 Add daeuniverse feed 步骤),不再下预编译二进制
+          # honk 核心由官方包从源码构建(包获取见 Scripts/Packages.sh 的 UPDATE_PACKAGE),不再下预编译二进制
           # config.dae 模板烧入 files/etc/honk/(包默认模板同路径,镜像打包时覆盖;
           # 包内声明 conffile,sysupgrade 保配置升级时自动保留)。0600:含订阅凭据
           mkdir -p files/etc/honk

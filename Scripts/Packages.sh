@@ -69,6 +69,13 @@ UPDATE_PACKAGE "luci-app-pushbot" "zzsj0928/luci-app-pushbot" "master"
 UPDATE_PACKAGE "luci-app-easytier" "EasyTier/luci-app-easytier" "main"
 UPDATE_PACKAGE "easytier" "EasyTier/luci-app-easytier" "main"
 UPDATE_PACKAGE "openlist2" "sbwml/luci-app-openlist2" "main"
+# 官方 daeuniverse 包仓库(根目录即 OpenWrt feed): honk(从 Rust 源码构建) + luci-app-honk
+# + luci-lib-daeuniverse + vmlinux-btf-builtin(内核自带 BTF 时的依赖替身,PROVIDES:=@vmlinux-btf)
+# 默认模式整仓库克隆为 package/openwrt-packages/,四个包一起进构建树(cs-02 配置不含 honk,不装)
+UPDATE_PACKAGE "honk" "daeuniverse/openwrt-packages" "main"
+# honk 包从 Rust 源码构建,官方约定源码树放包目录 src/(pinned tag,升级 honk 改这里;
+# 包 Makefile 内置 HONK_VERSION=0.1.0_beta7 / HONK_GIT_TAG=v0.1.0-beta.7,无需额外环境变量)
+git clone --depth 1 --branch v0.1.0-beta.7 https://github.com/daeuniverse/honk.git openwrt-packages/honk/src
 UPDATE_PACKAGE "ddns-go" "sirpdboy/luci-app-ddns-go" "main"
 # ddns-go 版本显示修复: 上游版本变量为 main.version(小写v), sirpdboy Makefile 误写为 main.Version, 导致 ddns-go -v 输出 DEV(LuCI 显示 vDEV)
 sed -i 's/GO_PKG_LDFLAGS_X:=main\.Version=/GO_PKG_LDFLAGS_X:=main.version=/' luci-app-ddns-go/ddns-go/Makefile
