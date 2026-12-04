@@ -8,7 +8,7 @@
   - 京东云 RE-CS-02（jdcloud_re-cs-02）
   - Link NN6000 v2（link_nn6000-v2）
   
-  超强精简，核心组件为 honk 透明代理（dae 配置语法兼容，Rust 实现），各机型插件略有差异（京东云机型含samba4），详见 `Config/GENERAL-<设备名>.txt`，内存占用仅65%。
+  超强精简，核心组件为 honk 透明代理（dae 配置语法兼容，Rust 实现，官方 daeuniverse feed 源码构建 + LuCI 界面 + doona 面板 :9527），各机型插件略有差异（京东云机型含samba4），详见 `Config/GENERAL-<设备名>.txt`，内存占用仅65%。
 
   固件集成增强版geoip.dat、geosite.dat,开箱即用，正确配置honk不会报错  
   geodata 自动更新已内置（脚本 /etc/honk/update-geodata.sh，每天 04:30 定时检查、dat 每 7 天最多下载一次，更新后重启 honk 生效；仅烧入带 dat 的机型）

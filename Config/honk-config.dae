@@ -1,8 +1,12 @@
 # ============================================================
-# DAEWRT 最终配置 (honk-core v0.1.0-beta.7 + Loyalsoldier 增强版 dat)
-# 修改后: /etc/init.d/honk reload && logread | grep honk | tail
+# DAEWRT 最终配置 (官方 daeuniverse honk 包 v0.1.0-beta.7 + Loyalsoldier 增强版 dat)
+# 管理入口:
+#   LuCI -> 服务 -> HONK:开关机/改本文件(带语法高亮)/看日志,启停即 /etc/init.d/honk
+#   doona Web 面板: http://<路由器IP>:9527/ (native_api,见文末 experimental 块,IP 必填不能写域名)
+# 命令行改后: /etc/init.d/honk reload && logread | grep honk | tail
 # 注意: 文件为 conffile,sysupgrade 保配置升级时自动保留
 #       订阅链接务必带 { route: direct }:节点来自订阅,订阅下载走代理会死锁
+#       开机自启由 UCI 控制: /etc/config/honk 的 config.enabled (LuCI 里就是那个开关)
 # ============================================================
 
 global {
@@ -117,4 +121,25 @@ routing {
 
     ##### 兜底 #####
     fallback: proxy
+}
+
+experimental {
+    ##### doona Web 面板 + Clash 兼容 API (官方包默认模板同款) #####
+    # 面板: http://<路由器IP>:9527/ 首次访问创建管理员;端口默认防火墙不拦 WAN
+    # 只想本机/SSH 隧道访问的话,把 listen 改成 '127.0.0.1:9527' (ssh -L 9527:127.0.0.1:9527 root@IP)
+    # token 认证: 把 password_auth 换成 secret
+    clash_api {
+        external_controller: '127.0.0.1:9090'
+        default_mode: 'Rule'
+    }
+    native_api {
+        enabled: true
+        listen: '0.0.0.0:9527'
+        password_auth: true
+        config_write: true
+        ui: 'embedded'
+    }
+    cache_file {
+        enabled: true
+    }
 }

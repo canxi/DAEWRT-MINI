@@ -182,6 +182,39 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Add daeuniverse feed & honk build env
+        if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
+        run: |
+          cd ./wrt/
+          # 官方 daeuniverse feed(根目录即 OpenWrt feed): honk(源码构建) + luci-app-honk
+          # + luci-lib-daeuniverse + vmlinux-btf-builtin(内核自带 BTF 时的依赖替身)
+          # 注意: feeds.conf 存在时完全取代 feeds.conf.default,须先复制再追加
+          FEED_LINE='src-git daeuniverse https://github.com/daeuniverse/openwrt-packages.git;main'
+          if [ -f feeds.conf ]; then
+            grep -q daeuniverse feeds.conf || echo "$FEED_LINE" >> feeds.conf
+          else
+            cp feeds.conf.default feeds.conf
+            echo "$FEED_LINE" >> feeds.conf
+          fi
+          ./scripts/feeds update daeuniverse
+          ./scripts/feeds install honk luci-app-honk
+          # honk 包从 Rust 源码构建,按官方说明把源码树放到包目录 src/(pinned tag,升级 honk 改这里)
+          git clone --depth 1 --branch v0.1.0-beta.7 https://github.com/daeuniverse/honk feeds/daeuniverse/honk/src
+          # Rust 工具链: honk-core 用 stable 1.100.0(rust-toolchain.toml),
+          # eBPF 子 crate 用 nightly-2026-10-20(crates/honk-ebpf/rust-toolchain.toml,需 rust-src+llvm-tools)
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+          ~/.cargo/bin/rustup target add --toolchain 1.100.0 aarch64-unknown-linux-musl
+          ~/.cargo/bin/rustup toolchain install nightly-2026-10-20 --profile minimal --component rust-src,llvm-tools
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          # bpf-linker 预编译版(honk CI 同款 pins: .github/ci/pins.env)
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bpf-linker.tar.zst \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v0.11.0/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450  /tmp/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc /tmp/bpf-linker.tar.zst | tar -xf - -C ~/.cargo/bin
+          ~/.cargo/bin/bpf-linker --version
+          # honk 构建主机依赖: boring-sys 需要 cmake+libclang(bindgen),zstd 解压 bpf-linker
+          sudo -E apt -yqq install cmake libclang-dev clang llvm zstd
+
       - name: Custom Packages
         run: |
           cd ./wrt/package/
@@ -209,20 +242,17 @@ jobs:
 
 #############################测试代码####
           
-      - name: Update honk Core/Config
+      - name: Update honk Config/Geodata
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
           cd ./wrt/
-          # honk 核心:手动验证后再升级(CLI 参数/init 兼容/压缩包结构)
-          # tar.gz 解出 <目录>/honk-core 单个二进制,只提取它,勿全量解压
-          wget -O honk.tar.gz https://github.com/daeuniverse/honk/releases/download/v0.1.0-beta.7/honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full.tar.gz
-          tar xzf honk.tar.gz
-          mkdir -p files/usr/bin
-          mv honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full/honk-core files/usr/bin/honk-core
-          chmod +x files/usr/bin/honk-core
-          rm -rf honk.tar.gz honk-core-v0.1.0-beta.7-*
+          # honk 核心由官方包从源码构建(见 Add daeuniverse feed 步骤),不再下预编译二进制
+          # config.dae 模板烧入 files/etc/honk/(包默认模板同路径,镜像打包时覆盖;
+          # 包内声明 conffile,sysupgrade 保配置升级时自动保留)。0600:含订阅凭据
+          mkdir -p files/etc/honk
+          install -m 600 $GITHUB_WORKSPACE/Config/honk-config.dae files/etc/honk/config.dae
 
-          # geodata 自动更新：脚本 + 定时任务（与 dat/honk 二进制同条件，cs-02 不烧入）
+          # geodata 自动更新：脚本 + 定时任务（与 dat 烧录同条件，cs-02 不烧入）
           # 脚本落 /etc/honk/，更新 dat 到 /usr/share/honk/（overlay），更新后重启 honk 生效
           mkdir -p files/etc/honk files/etc/crontabs
           cp $GITHUB_WORKSPACE/Scripts/update-geodata.sh files/etc/honk/update-geodata.sh

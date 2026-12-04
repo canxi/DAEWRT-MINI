@@ -85,8 +85,10 @@ fi
 rm -rf "$TMP_DIR"
 
 # honk 启动时加载 dat，SIGHUP 不重读：仅在实际更新过文件时重启生效
+# 运行检测用 pgrep(官方 honk 包的 init 无 running 子命令);只在实际运行时 restart,
+# 避免把用户手动停掉/禁用的服务又拉起来
 if [ "$updated" = "1" ]; then
-    if /etc/init.d/honk running 2>/dev/null; then
+    if pgrep -x honk-core >/dev/null 2>&1; then
         if /etc/init.d/honk restart; then
             log "honk 已重启加载新 dat"
         else
