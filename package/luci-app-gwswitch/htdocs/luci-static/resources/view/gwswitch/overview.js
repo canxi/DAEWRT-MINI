@@ -127,19 +127,51 @@ return view.extend({
 	},
 
 	handleKick: function(ev) {
+		var self = this;
+
 		return fs.exec(GW_INIT, ['kick']).then(L.bind(function(res) {
 			var st = parseKV(res);
-			var n = st.kicked || '0';
 
-			if (n === '-1')
-				ui.addNotification(null, E('p', {}, _('踢线未执行(功能未启用或设备清单为空),请先保存配置')), 'warning');
-			else {
-				ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备,终端将自动重连并获取新网关(数秒内生效)。').format(n)), 'info');
-				poll.schedule(5);
+			if (st.kicked == null) {
+				ui.addNotification(null, E('p', {}, _('踢线命令无输出,请确认 /etc/init.d/gwswitch 存在且固件包含 luci-app-gwswitch')), 'warning');
+				return;
 			}
+
+			if (st.kicked === '-1') {
+				ui.addNotification(null, E('p', {}, _('踢线未执行(功能未启用或设备清单为空),请先保存配置')), 'warning');
+				return;
+			}
+
+			ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备,终端将自动重连并获取新网关(数秒内生效)。').format(st.kicked)), 'info');
+
+			/* LuCI poll 模块无 schedule 方法,改用延时刷新(poll 循环本身也在跑) */
+			window.setTimeout(L.bind(self.refreshDevices, self), 5000);
 		}, this)).catch(L.bind(function(e) {
 			ui.addNotification(null, E('p', {}, _('踢线失败: %s').format(e.message || e)), 'error');
 		}, this));
+	},
+
+	/* 顶部启用开关:点击即保存并应用(uci.save 仅写暂存区,必须追加 changes.apply 才真正落盘) */
+	handleToggleEnabled: function(ev) {
+		var self = this;
+		var v = ev.target.checked ? '1' : '0';
+
+		uci.set('gwswitch', 'config', 'enabled', v);
+
+		return uci.save().then(function() {
+			/* 与「保存并应用」同路径:非回滚模式直接 commit 到 /etc/config */
+			return ui.changes.apply(false);
+		}).then(function() {
+			return fs.exec(GW_INIT, ['apply']);
+		}).then(function() {
+			ui.addNotification(null, E('p', {}, v === '1'
+				? _('网关分流已启用:分流配置已编译并应用')
+				: _('网关分流已禁用:已清除 dnsmasq 分流配置,全部设备回归默认网关')), 'info');
+
+			return self.refreshDevices();
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, _('操作失败: %s').format(e.message || e)), 'error');
+		});
 	},
 
 	fmtState: function(dev, configured, gwIp) {
@@ -157,12 +189,25 @@ return view.extend({
 	},
 
 	buildStatusTable: function(st) {
+		var self = this;
 		var gwIp = st.gateway || '';
+		var enabled = uci.get('gwswitch', 'config', 'enabled') === '1';
 
 		return E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td', 'style': 'width:33%' }, _('功能开关')),
-				E('td', { 'class': 'td' }, st.enabled === '1' ? _('已启用') : _('已禁用'))
+				E('td', { 'class': 'td' }, E('label', {
+					'style': 'display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none'
+				}, [
+					E('input', {
+						'type': 'checkbox',
+						'checked': enabled,
+						'change': ui.createHandlerFn(self, 'handleToggleEnabled'),
+						'title': _('点击后立即保存并应用')
+					}),
+					E('span', { 'style': enabled ? 'font-weight:600' : '' },
+						enabled ? _('启用中') : _('已禁用'))
+				]))
 			]),
 			E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, _('旁路网关 / DNS')),
@@ -176,7 +221,7 @@ return view.extend({
 				E('td', { 'class': 'td' }, _('dnsmasq 编译状态')),
 				E('td', { 'class': 'td' }, st.compiled === '1'
 					? _('已生效(分流选项已在下发配置中)')
-					: (st.enabled === '1' ? _('未生效(保存后自动应用)') : '-'))
+					: (enabled ? _('未生效(保存后自动应用)') : '-'))
 			])
 		]);
 	},
@@ -302,30 +347,8 @@ return view.extend({
 						'当前仍可在下方清单中手动添加 MAC。'))
 		]);
 
-		var m = new form.Map('gwswitch', _('网关分流'),
-			_('按设备 MAC 把 DHCP 下发的网关/DNS 指向旁路网关。命中清单的设备在 DHCP 分配/续租时获得旁路网关与 DNS,' +
-				'其余设备继续走主路由。注意:DNS 必须与网关一起切换,否则域名分流只剩嗅探兜底。'));
-
-		var s = m.section(form.NamedSection, 'config', 'gwswitch', _('基本设置'));
-		s.addremove = false;
-
-		var o;
-
-		o = s.option(form.Flag, 'enabled', _('启用网关分流'),
-			_('总开关;关闭并保存后自动清除 dnsmasq 分流配置,全部设备回归默认网关'));
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'gateway', _('旁路网关地址'),
-			_('例如 192.168.68.3(旁路由 LAN IP)'));
-		o.rmempty = false;
-		o.datatype = 'ip4addr';
-		o.placeholder = '192.168.68.3';
-
-		o = s.option(form.Value, 'dns', _('旁路 DNS 地址'),
-			_('留空则与网关相同;DNS 必须与网关一起切换'));
-		o.rmempty = true;
-		o.datatype = 'ip4addr';
-		o.placeholder = _('(与网关相同)');
+		var m = new form.Map('gwswitch', null,
+			_('勾选设备走旁路网关,或在清单中手动添加;旁路网关地址等固定参数请切到「基本设置」标签页。'));
 
 		var ds = m.section(form.GridSection, 'device', _('分流设备清单'),
 			_('在线设备的勾选保存后汇总到这里;也可手动添加离线设备 MAC(支持 OUI 通配,如 52:54:00:*)。'));
@@ -333,7 +356,7 @@ return view.extend({
 		ds.anonymous = true;
 		ds.sortable = false;
 
-		o = ds.option(form.Value, 'mac', _('MAC 地址'));
+		var o = ds.option(form.Value, 'mac', _('MAC 地址'));
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
 			if (!value)
