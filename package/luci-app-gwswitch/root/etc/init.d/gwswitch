@@ -203,36 +203,42 @@ kick() {
 }
 
 # 独立运行模式(不依赖 meshtopo):输出与 meshctl-topology 同构的设备 JSON,
-# LuCI 前端直接消费本命令,无需 meshtopo。数据源:DHCP 租约 + ARP 表;
+# LuCI 前端直接消费本命令,无需 meshtopo。
+# 数据源骨架为 ARP 表全量(所有二层可见终端,含静态 IP 设备与下级路由),
+# DHCP 租约仅用于补充设备名与补录不在 ARP 的租约(长期未通信)。
 devices() {
 	gw_conf
 
 	local MACS
 	MACS=$(gw_macs)
 
-	local expiry mac ip host cid hostclean lower online arp_ip hwtype hwflags first=1 gw
 	local compiled=0
 	gw_compiled && compiled=1
+
+	local seen="" ip hw flags mac lower host hostclean online first=1 gw
 
 	printf '{"main":{"name":"%s","detail":[' \
 		"$(uci -q get system.@system[0].hostname 2>/dev/null || printf router)"
 
-	while read -r expiry mac ip host cid; do
-		[ -n "$mac" ] || continue
-		# 清洗 hostname:仅移除 JSON 危险字符(引号/反斜杠/控制字符),保留中文等 UTF-8 内容;
-		# 无主机名(lease 为 *)时置空,前端回退显示 IP
+	# 1) ARP 表全量(主骨架):每条 MAC 取首个记录;Flags=0x0 视为不活跃
+	while read -r ip hw flags mac rest; do
+		case "$mac" in
+			*:*:*) ;;
+			*) continue ;;
+		esac
+		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+		[ "$lower" = "00:00:00:00:00:00" ] && continue
+		case " $seen " in
+			*" $lower "*) continue ;;
+		esac
+		seen="$seen $lower"
+
+		host=$(grep -iF " $mac " /tmp/dhcp.leases 2>/dev/null | awk '{print $4; exit}')
 		hostclean=$(printf '%s' "$host" | tr -d '"\\' | tr -d '\000-\010\013\014\016-\037')
 		[ "$hostclean" = "*" ] && hostclean=""
-		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
 
-		online=0
-		while read -r arp_ip hwtype hwflags rest; do
-			[ "$arp_ip" = "$ip" ] || continue
-			case "$hwflags" in
-				0x0) ;;
-				*) online=1 ;;
-			esac
-		done < /proc/net/arp 2>/dev/null
+		online=1
+		[ "$flags" = "0x0" ] && online=0
 
 		gw=""
 		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
@@ -246,6 +252,32 @@ devices() {
 
 		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"%s"}' \
 			"$lower" "$ip" "$hostclean" "$gw" "$online"
+	done < /proc/net/arp
+
+	# 2) 租约补录:不在 ARP 的租约设备(长期未通信),标记离线
+	while read -r expiry mac ip host cid; do
+		[ -n "$mac" ] || continue
+		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+		case " $seen " in
+			*" $lower "*) continue ;;
+		esac
+		seen="$seen $lower"
+
+		hostclean=$(printf '%s' "$host" | tr -d '"\\' | tr -d '\000-\010\013\014\016-\037')
+		[ "$hostclean" = "*" ] && hostclean=""
+
+		gw=""
+		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
+			case " $MACS " in
+				*" $lower "*) gw="$GW_GW" ;;
+			esac
+		}
+
+		[ "$first" = 1 ] || printf ','
+		first=0
+
+		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"0"}' \
+			"$lower" "$ip" "$hostclean" "$gw"
 	done < /tmp/dhcp.leases 2>/dev/null
 
 	printf ']}}'
