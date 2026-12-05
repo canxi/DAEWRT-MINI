@@ -123,14 +123,64 @@ apply() {
 		return 0
 	}
 
-	# 重建 dhcp 内两段:先删后建保证幂等,历史残留选项不会累计
+	# 重建 dhcp 内各段:先删后建保证幂等,历史残留选项不会累计。
+	# 清单设备按“是否填写固定 IP”分组:
+	#   填了 ip -> 每台独立 host 段(gwswitch_d+mac 去冒号,option ip 固定租约,同时打 tag 走旁路)
+	#   未填 ip -> 合入 gwswitch 主段(list mac 多台,仅打 tag 动态 IP)
+	local PLAIN="" FIX="" pair fmac fip sid n_plain=0 n_fix=0 used_ips=""
+
+	dev_group_cb() {
+		local m ip
+		config_get m "$1" mac ""
+		config_get ip "$1" ip ""
+		gw_mac_valid "$m" || return 0
+		m=$(printf '%s' "$m" | tr 'A-F' 'a-f')
+		if [ -n "$ip" ] && gw_ip_valid "$ip"; then
+			FIX="$FIX $m|$ip"
+		else
+			PLAIN="$PLAIN $m"
+		fi
+	}
+	config_foreach dev_group_cb device
+
 	uci -q delete dhcp."$GW_HOST_SEC"
-	uci set dhcp."$GW_HOST_SEC"=host
-	uci set dhcp."$GW_HOST_SEC".name='gwswitch'
-	for m in $MACS; do
-		uci add_list dhcp."$GW_HOST_SEC".mac="$m"
+	config_load dhcp
+	del_old_cb() {
+		case "$1" in
+			gwswitch_d*) uci -q delete dhcp."$1" ;;
+		esac
+	}
+	config_foreach del_old_cb host
+
+	if [ -n "$PLAIN" ]; then
+		uci set dhcp."$GW_HOST_SEC"=host
+		uci set dhcp."$GW_HOST_SEC".name='gwswitch'
+		for m in $PLAIN; do
+			uci add_list dhcp."$GW_HOST_SEC".mac="$m"
+			n_plain=$((n_plain + 1))
+		done
+		uci add_list dhcp."$GW_HOST_SEC".tag="$GW_TAG_SEC"
+	fi
+
+	for pair in $FIX; do
+		fmac=${pair%%|*}
+		fip=${pair##*|}
+		sid="gwswitch_d$(printf '%s' "$fmac" | tr -d ':')"
+		uci set dhcp."$sid"=host
+		uci set dhcp."$sid".name='gwswitch'
+		uci add_list dhcp."$sid".mac="$fmac"
+		uci add_list dhcp."$sid".tag="$GW_TAG_SEC"
+		case " $used_ips " in
+			*" $fip "*)
+				gw_log "固定 IP $fip 重复($fmac 跳过固定,仅分流)"
+				;;
+			*)
+				uci set dhcp."$sid".ip="$fip"
+				used_ips="$used_ips $fip"
+				n_fix=$((n_fix + 1))
+				;;
+		esac
 	done
-	uci add_list dhcp."$GW_HOST_SEC".tag="$GW_TAG_SEC"
 
 	uci -q delete dhcp."$GW_TAG_SEC"
 	uci set dhcp."$GW_TAG_SEC"=tag
@@ -141,7 +191,7 @@ apply() {
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1
 
 	if gw_compiled; then
-		gw_log "已下发 $(gw_macs_count "$MACS") 台设备 -> 网关 $GW_GW / DNS $GW_DNS(新接入即时生效;已在线设备等待续租,或在页面点强制生效)"
+		gw_log "已下发 $(gw_macs_count "$MACS") 台设备(固定 IP $n_fix 台)-> 网关 $GW_GW / DNS $GW_DNS(新接入即时生效;已在线设备等待续租,或在页面点强制生效)"
 		return 0
 	else
 		gw_log "dnsmasq 配置编译校验失败,可手动执行 /etc/init.d/dnsmasq restart 兜底"
@@ -160,7 +210,7 @@ kick() {
 	MACS=$(gw_macs)
 	[ "$(gw_macs_count "$MACS")" -gt 0 ] || { gw_log "设备清单为空,无设备可踢"; echo "kicked=-1"; echo "reason=empty"; return 1; }
 
-	local obj json addr lower m hit=0 fwd=0 njson nnode
+	local obj json addr lower m hit=0 fwd=0 njson nnode hit_macs="" fwd_macs="" wired lease_reset=0 tmpf
 	mkdir -p /tmp/gwswitch_kicks
 	rm -f /tmp/gwswitch_kicks/*
 
@@ -174,6 +224,7 @@ kick() {
 				[ "$lower" = "$m" ] || continue
 				ubus call "$obj" del_client "{\"addr\":\"$addr\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1 \
 					&& hit=$((hit + 1))
+				hit_macs="$hit_macs $lower"
 			done
 		done
 	done
@@ -187,8 +238,46 @@ kick() {
 			[ -n "$nnode" ] || continue
 			printf '%s\n' "$m" >> "/tmp/gwswitch_kicks/$nnode"
 			fwd=$((fwd + 1))
+			fwd_macs="$fwd_macs $m"
 		done
 	done
+
+	# 有线/不可达设备:hostapd 踢不到,del_client/转发都覆盖不了——
+	# 对其中“固定 IP”的设备精准重置租约(删除其租约行并重启 dnsmasq):
+	# 设备下次 DHCP 交互(renew/重连)时被 NAK 重新 DISCOVER,固定 IP 与新网关保证生效;
+	# 动态设备无需此操作(renew 时按当前配置重新下发 option,网关自动生效)。
+	local FIX_MACS=""
+	fix_cb() {
+		local fm ip
+		config_get fm "$1" mac ""
+		config_get ip "$1" ip ""
+		[ -n "$ip" ] && FIX_MACS="$FIX_MACS $(printf '%s' "$fm" | tr 'A-F' 'a-f')"
+	}
+	config_foreach fix_cb device
+
+	wired=""
+	for m in $MACS; do
+		case " $hit_macs $fwd_macs " in
+			*" $m "*) continue ;;
+		esac
+		case " $FIX_MACS " in
+			*" $m "*) wired="$wired $m" ;;
+		esac
+	done
+
+	if [ -n "$wired" ]; then
+		tmpf=/tmp/dhcp.leases.gwswitch
+		cp /tmp/dhcp.leases "$tmpf" 2>/dev/null || tmpf=""
+		if [ -n "$tmpf" ]; then
+			for m in $wired; do
+				grep -iv " $m " "$tmpf" > "$tmpf.new" 2>/dev/null && mv "$tmpf.new" "$tmpf" \
+					&& lease_reset=$((lease_reset + 1))
+			done
+			mv "$tmpf" /tmp/dhcp.leases 2>/dev/null
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1
+			gw_log "有线/不可达的固定 IP 设备租约已重置($lease_reset 台): 下次续租/重连时生效;如需立即生效请在设备上执行 ipconfig /renew"
+		fi
+	fi
 
 	if [ "$fwd" -gt 0 ]; then
 		gw_log "踢线完成: 本机 $hit 台已断开,转发 $fwd 台踢线指令到节点(心跳下发,数秒内生效)"
@@ -199,13 +288,14 @@ kick() {
 		echo "kicked=$hit"
 		echo "forwarded=0"
 	fi
+	echo "reset=$lease_reset"
 	return 0
 }
 
 # 独立运行模式(不依赖 meshtopo):输出与 meshctl-topology 同构的设备 JSON,
 # LuCI 前端直接消费本命令,无需 meshtopo。
-# 数据源骨架为 ARP 表全量(所有二层可见终端,含静态 IP 设备与下级路由),
-# DHCP 租约仅用于补充设备名与补录不在 ARP 的租约(长期未通信)。
+# 数据源:DHCP 租约全量为权威(ip/设备名/在线状态——设备重新获取 IP 后租约立即更新,
+# 避免 ARP stale 旧记录导致显示不实时);ARP 表仅补录租约外设备(静态 IP/下级路由)。
 devices() {
 	gw_conf
 
@@ -215,70 +305,80 @@ devices() {
 	local compiled=0
 	gw_compiled && compiled=1
 
-	local seen="" ip hw flags mac lower host hostclean online first=1 gw
+	local seen="" aip hw aflags amac expiry mac ip host hostclean online first=1 gw now
+	now=$(date +%s)
 
 	printf '{"main":{"name":"%s","detail":[' \
 		"$(uci -q get system.@system[0].hostname 2>/dev/null || printf router)"
 
-	# 1) ARP 表全量(主骨架):每条 MAC 取首个记录;Flags=0x0 视为不活跃
-	while read -r ip hw flags mac rest; do
-		case "$mac" in
+	# 1) DHCP 租约全量(权威骨架);在线性查 ARP 表(任一记录活跃即在线);
+	#    租约有效期内不标离线,过期且 ARP 无活跃记录才标离线租约
+	while read -r expiry mac ip host cid; do
+		[ -n "$mac" ] || continue
+		mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+		case " $seen " in
+			*" $mac "*) continue ;;
+		esac
+		seen="$seen $mac"
+
+		hostclean=$(printf '%s' "$host" | tr -d '"\\' | tr -d '\000-\010\013\014\016-\037')
+		[ "$hostclean" = "*" ] && hostclean=""
+
+		online=0
+		while read -r aip hw aflags amac rest; do
+			[ "$amac" = "$mac" ] || continue
+			case "$aflags" in
+				0x0) ;;
+				*) online=1 ;;
+			esac
+		done < /proc/net/arp
+		if [ "$online" = 0 ] && [ "$expiry" -gt "$now" ] 2>/dev/null; then
+			online=1
+		fi
+
+		gw=""
+		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
+			case " $MACS " in
+				*" $mac "*) gw="$GW_GW" ;;
+			esac
+		}
+
+		[ "$first" = 1 ] || printf ','
+		first=0
+
+		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"%s","src":"lease"}' \
+			"$mac" "$ip" "$hostclean" "$gw" "$online"
+	done < /tmp/dhcp.leases 2>/dev/null
+
+	# 2) ARP 补录(租约外设备:静态 IP/下级路由/虚拟接口);Flags=0x0 视为不活跃
+	while read -r aip hw aflags amac rest; do
+		case "$amac" in
 			*:*:*) ;;
 			*) continue ;;
 		esac
-		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
-		[ "$lower" = "00:00:00:00:00:00" ] && continue
+		amac=$(printf '%s' "$amac" | tr 'A-F' 'a-f')
+		[ "$amac" = "00:00:00:00:00:00" ] && continue
 		case " $seen " in
-			*" $lower "*) continue ;;
+			*" $amac "*) continue ;;
 		esac
-		seen="$seen $lower"
-
-		host=$(grep -iF " $mac " /tmp/dhcp.leases 2>/dev/null | awk '{print $4; exit}')
-		hostclean=$(printf '%s' "$host" | tr -d '"\\' | tr -d '\000-\010\013\014\016-\037')
-		[ "$hostclean" = "*" ] && hostclean=""
+		seen="$seen $amac"
 
 		online=1
-		[ "$flags" = "0x0" ] && online=0
+		[ "$aflags" = "0x0" ] && online=0
 
 		gw=""
 		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
 			case " $MACS " in
-				*" $lower "*) gw="$GW_GW" ;;
+				*" $amac "*) gw="$GW_GW" ;;
 			esac
 		}
 
 		[ "$first" = 1 ] || printf ','
 		first=0
 
-		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"%s"}' \
-			"$lower" "$ip" "$hostclean" "$gw" "$online"
+		printf '{"mac":"%s","ip":"%s","name":"","signal":"","node":"","gw":"%s","observed":"0","online":"%s","src":"arp"}' \
+			"$amac" "$aip" "$gw" "$online"
 	done < /proc/net/arp
-
-	# 2) 租约补录:不在 ARP 的租约设备(长期未通信),标记离线
-	while read -r expiry mac ip host cid; do
-		[ -n "$mac" ] || continue
-		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
-		case " $seen " in
-			*" $lower "*) continue ;;
-		esac
-		seen="$seen $lower"
-
-		hostclean=$(printf '%s' "$host" | tr -d '"\\' | tr -d '\000-\010\013\014\016-\037')
-		[ "$hostclean" = "*" ] && hostclean=""
-
-		gw=""
-		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
-			case " $MACS " in
-				*" $lower "*) gw="$GW_GW" ;;
-			esac
-		}
-
-		[ "$first" = 1 ] || printf ','
-		first=0
-
-		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"0"}' \
-			"$lower" "$ip" "$hostclean" "$gw"
-	done < /tmp/dhcp.leases 2>/dev/null
 
 	printf ']}}'
 }

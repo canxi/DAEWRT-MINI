@@ -70,6 +70,7 @@ return view.extend({
 					gw: d.gw || '',
 					observed: d.observed === '1',
 					online: d.online || '',
+					src: d.src || '',
 					node: node || ''
 				});
 			});
@@ -171,34 +172,44 @@ return view.extend({
 
 	handleKick: function(ev) {
 		var self = this;
+		var hasPending = Object.keys(this.pending).length > 0;
 
-		return fs.exec(GW_INIT, ['kick']).then(L.bind(function(res) {
-			var st = parseKV(res);
+		/* 勾选有未保存变更时,先自动保存并应用再踢线,避免“勾了但没保存”导致踢线按旧清单执行 */
+		var pre = hasPending ? self.handleSaveCheckboxes(ev) : Promise.resolve();
 
-			if (st.kicked == null) {
-				ui.addNotification(null, E('p', {}, _('踢线命令无输出,请确认 /etc/init.d/gwswitch 存在且固件包含 luci-app-gwswitch')), 'warning');
-				return;
-			}
+		return pre.then(function() {
+			return fs.exec(GW_INIT, ['kick']).then(L.bind(function(res) {
+				var st = parseKV(res);
 
-			if (st.kicked === '-1') {
-				ui.addNotification(null, E('p', {}, st.reason === 'disabled'
-					? _('踢线未执行:网关分流功能未启用,请先启用')
-					: _('踢线未执行:设备清单为空,没有需要踢线的设备(全部设备走主路由)')), 'warning');
-				return;
-			}
+				if (st.kicked == null) {
+					ui.addNotification(null, E('p', {}, _('踢线命令无输出,请确认 /etc/init.d/gwswitch 存在且固件包含 luci-app-gwswitch')), 'warning');
+					return;
+				}
 
-			var fwd = parseInt(st.forwarded || '0', 10) || 0;
-			if (fwd > 0) {
-				ui.addNotification(null, E('p', {}, _('本机踢线 %s 台,另已向设备所在节点转发 %d 台踢线指令(经 Mesh 心跳下发,数秒内自动断开重连)。').format(st.kicked, fwd)), 'info');
-			} else {
-				ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备,终端将自动重连并获取新网关(数秒内生效)。').format(st.kicked)), 'info');
-			}
+				if (st.kicked === '-1') {
+					ui.addNotification(null, E('p', {}, st.reason === 'disabled'
+						? _('踢线未执行:网关分流功能未启用,请先启用')
+						: _('踢线未执行:设备清单为空,没有需要踢线的设备(全部设备走主路由)')), 'warning');
+					return;
+				}
 
-			/* LuCI poll 模块无 schedule 方法,改用延时刷新(poll 循环本身也在跑) */
-			window.setTimeout(L.bind(self.refreshDevices, self), 5000);
-		}, this)).catch(L.bind(function(e) {
-			ui.addNotification(null, E('p', {}, _('踢线失败: %s').format(e.message || e)), 'error');
-		}, this));
+				var fwd = parseInt(st.forwarded || '0', 10) || 0;
+				var rst = parseInt(st.reset || '0', 10) || 0;
+				var extra = fwd > 0
+					? _('，另已向设备所在节点转发 %d 台踢线指令(经 Mesh 心跳下发)').format(fwd)
+					: '';
+				var wireNote = rst > 0
+					? _('；另重置了 %d 台有线固定 IP 设备的租约：设备在下次续租/重连时生效，如需立即生效请在设备上执行 ipconfig /renew').format(rst)
+					: '';
+
+				ui.addNotification(null, E('p', {}, _('已踢线 %s 台设备，终端将自动重连并获取新网关(数秒内生效)%s%s。').format(st.kicked, extra, wireNote)), 'info');
+
+				/* LuCI poll 模块无 schedule 方法,改用延时刷新(poll 循环本身也在跑) */
+				window.setTimeout(L.bind(self.refreshDevices, self), 5000);
+			}, this)).catch(L.bind(function(e) {
+				ui.addNotification(null, E('p', {}, _('踢线失败: %s').format(e.message || e)), 'error');
+			}, this));
+		});
 	},
 
 	/* 顶部启用开关:点击即保存并应用(uci.save 仅写暂存区,必须追加 changes.apply 才真正落盘) */
@@ -224,56 +235,53 @@ return view.extend({
 		});
 	},
 
-	fmtState: function(dev, configured, gwIp) {
-		if (!dev.mac)
-			return _('设备数据缺失 MAC,无法参与分流');
-		if (!configured)
-			return _('未加入(走主路由)');
-
-		var s = _('已加入(目标网关 %s)').format(gwIp || '-');
-
-		if (dev.observed)
-			s += ' · ' + _('实测已见经旁路转发');
-
-		return s;
-	},
-
-	buildStatusTable: function(st) {
+	/* 状态信息条:四张指标卡(网关分流开关/旁路网关/设备数/dnsmasq 状态),卡片式分块呈现 */
+	buildStatusStrip: function(st) {
 		var self = this;
 		var gwIp = st.gateway || '';
 		var enabled = uci.get('gwswitch', 'config', 'enabled') === '1';
+		var devCount = st.devices || '0';
 
-		return E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'style': 'width:33%' }, _('功能开关')),
-				E('td', { 'class': 'td' }, E('label', {
-					'style': 'display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none'
+		var stateTxt = st.compiled === '1'
+			? _('已生效')
+			: (st.devices === '0'
+				? (enabled ? _('清单为空') : '-')
+				: (enabled ? _('未生效') : '-'));
+
+		var cardStyle = 'flex:1;min-width:150px;background:rgba(127,127,127,.09);border-radius:6px;padding:10px 16px;display:flex;flex-direction:column;gap:5px';
+		var labelStyle = 'font-size:11px;opacity:.65;white-space:nowrap';
+		var valStyle = 'font-weight:600;white-space:nowrap';
+
+		return E('div', { 'class': 'cbi-map', 'id': 'gwswitch-status' }, [
+			E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:12px;padding:10px 0' }, [
+				E('label', {
+					'style': cardStyle + ';cursor:pointer;user-select:none',
+					'title': _('点击开关立即保存并应用')
 				}, [
-					E('input', {
-						'type': 'checkbox',
-						'checked': enabled ? 'checked' : null,
-						'change': ui.createHandlerFn(self, 'handleToggleEnabled'),
-						'title': _('点击后立即保存并应用')
-					}),
-					E('span', { 'style': enabled ? 'font-weight:600' : '' },
-						enabled ? _('启用中') : _('已禁用'))
-				]))
-			]),
-			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, _('旁路网关 / DNS')),
-				E('td', { 'class': 'td' }, gwIp ? (gwIp + (st.dns && st.dns !== gwIp ? ' / ' + st.dns : '')) : '-')
-			]),
-			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, _('清单设备数')),
-				E('td', { 'class': 'td' }, st.devices || '0')
-			]),
-			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, _('dnsmasq 编译状态')),
-				E('td', { 'class': 'td' }, st.compiled === '1'
-					? _('已生效(分流选项已在下发配置中)')
-					: (st.devices === '0'
-						? (enabled ? _('清单为空(全部设备走主路由)') : '-')
-						: (enabled ? _('未生效(保存后自动应用)') : '-')))
+					E('span', { 'style': labelStyle }, _('网关分流')),
+					E('span', { 'style': 'display:flex;align-items:center;gap:8px' }, [
+						E('input', {
+							'type': 'checkbox',
+							'checked': enabled ? 'checked' : null,
+							'change': ui.createHandlerFn(self, 'handleToggleEnabled')
+						}),
+						E('span', { 'style': valStyle },
+							enabled ? _('已启用') : _('已停用'))
+					])
+				]),
+				E('div', { 'style': cardStyle }, [
+					E('span', { 'style': labelStyle }, _('旁路网关 / DNS')),
+					E('span', { 'style': valStyle },
+						gwIp ? (gwIp + (st.dns && st.dns !== gwIp ? ' / ' + st.dns : '')) : '-')
+				]),
+				E('div', { 'style': cardStyle }, [
+					E('span', { 'style': labelStyle }, _('分流设备')),
+					E('span', { 'style': valStyle }, _('%s 台').format(devCount))
+				]),
+				E('div', { 'style': cardStyle }, [
+					E('span', { 'style': labelStyle }, _('dnsmasq')),
+					E('span', { 'style': valStyle }, stateTxt)
+				])
 			])
 		]);
 	},
@@ -299,20 +307,17 @@ return view.extend({
 				? self.pending[dev.mac]
 				: configured[dev.mac]));
 
-			/* 独立模式(DHCP 租约)下租约存在但设备不在线,标注以免误判 */
+			/* 独立模式(租约)下租约过期才标“离线租约”;ARP 补录设备不标注(避免误导) */
 			var nameTxt = dev.name || dev.ip || dev.mac || '-';
-
-			if (dev.online === '0')
+			
+			if (dev.online === '0' && dev.src === 'lease')
 				nameTxt += ' · ' + _('离线租约');
 
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, nameTxt),
 				E('td', { 'class': 'td' }, dev.ip || '-'),
 				E('td', { 'class': 'td' }, dev.mac || '-'),
-				E('td', { 'class': 'td' }, dev.signal || '-'),
-				E('td', { 'class': 'td' }, dev.node || '-'),
 				E('td', { 'class': 'td' }, dev.gw || '-'),
-				E('td', { 'class': 'td' }, self.fmtState(dev, checked, gwIp)),
 				E('td', { 'class': 'td' }, dev.mac
 					? E('input', {
 						'type': 'checkbox',
@@ -327,18 +332,36 @@ return view.extend({
 			]);
 		});
 
-		var titles = E('tr', { 'class': 'tr table-titles' }, [
+		var titles = E('tr', { 'class': 'tr table-titles', 'data-no-filter': '1' }, [
 			E('th', { 'class': 'th' }, _('设备名')),
 			E('th', { 'class': 'th' }, _('IP 地址')),
 			E('th', { 'class': 'th' }, _('MAC 地址')),
-			E('th', { 'class': 'th' }, _('信号')),
-			E('th', { 'class': 'th' }, _('接入节点')),
 			E('th', { 'class': 'th' }, _('当前网关')),
-			E('th', { 'class': 'th' }, _('分流状态')),
 			E('th', { 'class': 'th' }, _('走旁路'))
 		]);
 
 		return E('table', { 'class': 'table' }, [titles].concat(rows));
+	},
+
+	/* 设备表文本过滤(按名称/IP/MAC 子串) */
+	filterDevices: function(q) {
+		q = (q || '').toLowerCase();
+		var rows = document.querySelectorAll('#gwswitch-devices tr');
+
+		for (var i = 0; i < rows.length; i++) {
+			var tr = rows[i];
+
+			if (tr.hasAttribute('data-no-filter'))
+				continue;
+
+			tr.style.display = (!q || tr.textContent.toLowerCase().indexOf(q) >= 0) ? '' : 'none';
+		}
+	},
+
+	/* 表重建后重新应用过滤词 */
+	applyDeviceFilter: function() {
+		var el = document.getElementById('gwswitch-filter');
+		this.filterDevices(el ? el.value : '');
 	},
 
 	updateNode: function(id, node) {
@@ -360,13 +383,9 @@ return view.extend({
 			self.status = parseKV(d[0]);
 			self.topoDevices = self.parseTopology(d[1]);
 
-			self.updateNode('gwswitch-status',
-				E('div', { 'class': 'cbi-map' }, [
-					E('h2', {}, _('当前状态')),
-					self.buildStatusTable(self.status)
-				]));
-
+			self.updateNode('gwswitch-status', self.buildStatusStrip(self.status));
 			self.updateNode('gwswitch-devices', self.buildDeviceTable(self.topoDevices));
+			self.applyDeviceFilter();
 		}, self)).catch(function() {});
 	},
 
@@ -380,10 +399,7 @@ return view.extend({
 		self.pending = {};
 		self.deviceNames = {};
 
-		var statusNode = E('div', { 'class': 'cbi-map', 'id': 'gwswitch-status' }, [
-			E('h2', {}, _('当前状态')),
-			self.buildStatusTable(st)
-		]);
+		var statusNode = self.buildStatusStrip(st);
 
 		var actionNode = E('div', { 'class': 'cbi-page-actions' }, [
 			E('button', {
@@ -407,10 +423,22 @@ return view.extend({
 			devTable.id = 'gwswitch-devices';
 
 		var topoNode = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('在线设备')),
-			E('div', { 'class': 'cbi-map-descr' },
-				_('来自 DHCP 租约与 ARP 表的已知终端(离线租约会标注)。勾选"走旁路"并保存后,该设备将经 DHCP 获取旁路网关;取消勾选并保存即从清单移除、停止分流(已在旁路的设备需续租或踢线后才回主路由);' +
-					'已在线设备需等待续租、开关一次 WiFi,或点"强制生效"踢线重连。DHCP 网关切换只在主路由(分流设备清单所在机)实际生效。注意:dnsmasq 里手工维护的其他分流配置(如 tag:PROXY 静态绑定)不受此勾选控制。')),
+			E('div', { 'style': 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:2px' }, [
+				E('div', { 'style': 'font-size:15px;font-weight:600' }, _('在线设备')),
+				E('div', { 'style': 'flex:1' }),
+				E('input', {
+					'type': 'text',
+					'class': 'cbi-input-text',
+					'id': 'gwswitch-filter',
+					'placeholder': _('按名称 / IP / MAC 过滤'),
+					'style': 'min-width:200px;max-width:300px',
+					'oninput': function(ev) {
+						self.filterDevices(ev.target.value);
+					}
+				})
+			]),
+			E('div', { 'class': 'cbi-map-descr', 'style': 'opacity:.75;margin-bottom:2px' },
+				_('勾选“走旁路”后点「保存勾选并应用」即分流;取消勾选即停止。已在线设备需续租或点「强制生效」重连;离线租约已标注。')),
 			actionNode,
 			devTable
 				|| E('div', { 'class': 'cbi-map-descr' },
@@ -419,10 +447,10 @@ return view.extend({
 		]);
 
 		var m1 = new form.Map('gwswitch', null,
-			_('勾选设备走旁路网关后,点上方「保存勾选并应用」生效;也可在清单中手动添加。旁路网关地址等固定参数请切到「基本设置」标签页。'));
+			_('勾选设备走旁路网关后,点上方「保存勾选并应用」生效;旁路网关地址等固定参数请切到「基本设置」标签页。'));
 
 		var ds = m1.section(form.GridSection, 'device', _('分流设备清单'),
-			_('在线设备的勾选保存后汇总到这里;也可手动添加离线设备 MAC(支持 OUI 通配,如 52:54:00:*)。'));
+			_('离线设备手动添加(支持 OUI 通配);在线勾选保存后自动同步到这里,备注自动取设备名。"固定 IP"填写后该设备 DHCP 固定此 IP 并走旁路(建议避开 .100-249 动态池)。'));
 		ds.addremove = true;
 		ds.anonymous = true;
 		ds.sortable = false;
@@ -439,6 +467,11 @@ return view.extend({
 
 		o = ds.option(form.Value, 'note', _('备注'),
 			_('仅页面展示,可选'));
+		o.rmempty = true;
+
+		o = ds.option(form.Value, 'ip', _('固定 IP(可选)'),
+			_('填写后该设备每次 DHCP 都固定获取此 IP(同时走旁路网关)。建议避开动态池 192.168.68.100-249,如 192.168.68.20;留空则动态获取,仅分流不改 IP。修改后需保存并应用'));
+		o.datatype = 'ip4addr';
 		o.rmempty = true;
 
 		/* 勾选保存走自绘「保存勾选并应用」按钮(handleSaveCheckboxes),主题保存按钮仍用于清单行手动增删 */
