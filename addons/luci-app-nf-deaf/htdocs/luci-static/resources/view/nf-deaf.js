@@ -138,18 +138,20 @@ return view.extend({
 		o.rmempty = false;
 		o.default = '1';
 
-		o = s.option(form.Value, 'target_ip', _('目标 IP'),
-			_('仅伪造访问该 IP 的流量，支持 IPv4 / IPv6 公网地址，例如 135.224.117.8；' +
+		o = s.option(form.DynamicList, 'target_ip', _('目标 IP 列表'),
+			_('可添加多个目标 IP（回车逐条追加），仅伪造访问这些 IP 的流量，' +
+				'支持 IPv4 / IPv6 公网地址，例如 135.224.117.8；' +
 				'内网 / 网关 / 环回地址会被拒绝下发'));
 		o.rmempty = true;
 		o.placeholder = '135.224.117.8';
 		o.datatype = 'ipaddr';
 		o.depends('target_only', '1');
+		/* DynamicList 逐条调用 validate，value 为单个条目 */
 		o.validate = function(section_id, value) {
 			var parts, first;
 
 			if (!value)
-				return _('已选择仅针对指定目标，必须填写目标 IP');
+				return true;
 
 			if (value.indexOf(':') < 0) {
 				parts = value.split('.');

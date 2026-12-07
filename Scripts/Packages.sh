@@ -140,7 +140,12 @@ rm -rf ../feeds/packages/net/{dae*}
 #git clone -b 24.x https://github.com/sbwml/packages_lang_golang ../feeds/packages/lang/golang
 
 
-[ -d "$GITHUB_WORKSPACE/package" ] && cp -r $GITHUB_WORKSPACE/package/* ./
+# 本仓库自研包统一放 addons/(kernel/ 分类层 + luci-app-* 平铺),
+# 传统 package/ 目录保留兼容,两个来源一并拷入源码树 package/(cwd 即 wrt/package/):
+# addons/kernel/nf_deaf -> wrt/package/kernel/nf_deaf,落位与原 layout 完全一致
+for PKG_SRC in package addons; do
+	[ -d "$GITHUB_WORKSPACE/$PKG_SRC" ] && cp -r "$GITHUB_WORKSPACE/$PKG_SRC"/* ./
+done
 
 # #coremark修复
 # sed -i 's/mkdir \$(PKG_BUILD_DIR)\/\$(ARCH)/mkdir -p \$(PKG_BUILD_DIR)\/\$(ARCH)/g' ../feeds/packages/utils/coremark/Makefile

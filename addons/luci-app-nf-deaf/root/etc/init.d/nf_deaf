@@ -73,52 +73,79 @@ deaf_is_private_target() {
 	return 1
 }
 
+# 按协议族拆分目标列表并拼接为 nft 匿名集合串("a, b, c")；
+# 回调内变量(V4/V6)对调用方可见(config_list_foreach 在同一 shell 进程执行)
+deaf_collect_target() {
+	case "$1" in
+		*:*) V6="${V6:+$V6, }$1" ;;
+		*)   V4="${V4:+$V4, }$1" ;;
+	esac
+}
+
+# 逐个校验目标地址：命中内网/本地地址即返回非 0 中断整组遍历
+deaf_check_target() {
+	if deaf_is_private_target "$1"; then
+		logger -t nf_deaf "目标 $1 为内网/本地地址，伪装已拒绝下发（仅支持公网目标）"
+		return 1
+	fi
+	return 0
+}
+
 deaf_add_rules() {
-	local target_only target port family mark portmatch v4set v6set allow_all
+	local target_only port mark portmatch v4set v6set allow_all V4 V6
 
 	config_get target_only config target_only 1
-	config_get target config target_ip ""
 	config_get port config target_port ""
 	config_get allow_all config allow_all 0
 	mark="0x$(deaf_mark_hex)"
 
 	deaf_flush_rules
 
-	# 未选择"仅针对指定目标"时忽略目标地址，对所有出公网 TCP 生效
-	[ "$target_only" = "1" ] || target=""
-
-	if [ -z "$target" ] && [ "$target_only" = "1" ]; then
-		logger -t nf_deaf "已开启但未配置目标 IP，伪造规则未生效"
-		return 0
-	fi
-
-	# 目标为内网/环回地址时拒绝下发，防止把网关自身与 LAN 会话卷入伪装导致失联
-	if [ -n "$target" ] && deaf_is_private_target "$target"; then
-		logger -t nf_deaf "目标 $target 为内网/本地地址，伪装已拒绝下发（仅支持公网目标）"
-		return 0
-	fi
-
-	# 全流量模式必须显式授权（allow_all=1），防止误开污染全网 TCP 会话
-	if [ -z "$target" ] && [ "$allow_all" != "1" ]; then
+	# 未选择"仅针对指定目标"时忽略目标列表，对所有出公网 TCP 生效，
+	# 但全流量模式必须显式授权（allow_all=1），防止误开污染全网 TCP 会话
+	if [ "$target_only" != "1" ] && [ "$allow_all" != "1" ]; then
 		logger -t nf_deaf "全流量伪装未获显式授权，规则未下发；确需使用请在界面开启「允许全流量伪装」"
 		return 0
 	fi
 
 	case "$port" in ''|*[!0-9]*) portmatch="" ;; *) portmatch="tcp dport $port" ;; esac
 
+	if [ "$target_only" = "1" ]; then
+		# 逐目标模式：解析多目标列表并按协议族拆分
+		V4=""; V6=""
+		config_list_foreach config target_ip deaf_collect_target
+
+		if [ -z "$V4" ] && [ -z "$V6" ]; then
+			logger -t nf_deaf "已开启但未配置目标 IP，伪造规则未生效"
+			return 0
+		fi
+
+		# 任一目标为内网/环回地址即拒绝整组下发，防止把网关自身与 LAN 会话卷入伪装导致失联
+		config_list_foreach config target_ip deaf_check_target || return 0
+	fi
+
 	nft add table inet "$DEAF_TABLE" >/dev/null 2>&1 || return 1
 	nft add chain inet "$DEAF_TABLE" "$DEAF_CHAIN" \
 		'{ type filter hook postrouting priority 150; policy accept; }' >/dev/null 2>&1 || return 1
 
-	if [ -n "$target" ]; then
-		case "$target" in *:*) family="ip6" ;; *) family="ip" ;; esac
-		nft add rule inet "$DEAF_TABLE" "$DEAF_CHAIN" \
-			"$family daddr $target oifname != \"lo\" $portmatch counter mark set $mark" >/dev/null 2>&1 || {
-			deaf_flush_rules
-			return 1
-		}
+	if [ "$target_only" = "1" ]; then
+		# 多目标以匿名集合一条规则覆盖同族地址；v4/v6 拆两条（单条内跨 family 表达式会整体失配）
+		if [ -n "$V4" ]; then
+			nft add rule inet "$DEAF_TABLE" "$DEAF_CHAIN" \
+				"ip daddr { $V4 } oifname != \"lo\" $portmatch counter mark set $mark" >/dev/null 2>&1 || {
+				deaf_flush_rules
+				return 1
+			}
+		fi
+		if [ -n "$V6" ]; then
+			nft add rule inet "$DEAF_TABLE" "$DEAF_CHAIN" \
+				"ip6 daddr { $V6 } oifname != \"lo\" $portmatch counter mark set $mark" >/dev/null 2>&1 || {
+				deaf_flush_rules
+				return 1
+			}
+		fi
 	else
-		# 全流量模式排除环回出口与私网目的；v4/v6 需拆两条规则（单条内跨 family 表达式会整体失配）
+		# 全流量模式排除环回出口与私网目的
 		v4set=$(deaf_private_set ip)
 		v6set=$(deaf_private_set ip6)
 		nft add rule inet "$DEAF_TABLE" "$DEAF_CHAIN" \
@@ -192,16 +219,24 @@ service_triggers() {
 	procd_add_reload_trigger "nf_deaf"
 }
 
+# 拼接目标列表用于状态显示("a, b, c")
+deaf_show_target() {
+	targets="${targets:+$targets, }$1"
+}
+
 status_service() {
-	local target_only target port allow_all cur packets
+	local target_only port allow_all targets cur packets
 
 	config_load nf_deaf
 
 	config_get target_only config target_only 1
-	config_get target config target_ip ""
 	config_get port config target_port ""
 	config_get allow_all config allow_all 0
-	[ "$target_only" = "1" ] || target=""
+
+	targets=""
+	if [ "$target_only" = "1" ]; then
+		config_list_foreach config target_ip deaf_show_target
+	fi
 
 	if [ -d /sys/module/nf_deaf ]; then
 		echo "module=loaded"
@@ -209,8 +244,8 @@ status_service() {
 		echo "module=missing"
 	fi
 
-	if [ -n "$target" ]; then
-		echo "target=${target}${port:+:$port}"
+	if [ -n "$targets" ]; then
+		echo "target=$targets${port:+:$port}"
 	elif [ "$target_only" = "1" ]; then
 		echo "target=未配置（规则未生效）"
 	elif [ "$allow_all" != "1" ]; then
