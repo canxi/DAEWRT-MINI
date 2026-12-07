@@ -48,16 +48,45 @@ var css = '' +
 	'.mt-rootconn .down{position:absolute;top:25px;width:3px;height:12px;background:#7d8da3;border-radius:2px}' +
 	'.mt-rootconn .down:after{content:"";position:absolute;bottom:-5px;left:-4px;' +
 		'border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid #7d8da3}' +
-	'.mt-detail{width:min(620px,94%);margin:18px auto 0;background:#fff;border:1px solid #e3e8ee;' +
-		'border-radius:10px;padding:10px 14px;box-shadow:0 2px 8px rgba(30,40,60,.08)}' +
-	'.mt-dtitle{font-size:13px;font-weight:600;border-bottom:1px dashed #e3e8ee;padding-bottom:6px;margin-bottom:4px}' +
 	'.mt-drow{display:flex;justify-content:space-between;font-size:12px;padding:3px 0}' +
 	'.mt-drow .sig{color:#8a94a3}' +
 	'.mt-list{margin-top:8px;border-top:1px dashed #e3e8ee;padding:5px 2px 2px;text-align:left;font-size:11px}' +
 	'.mt-lrow{display:flex;justify-content:space-between;gap:8px;line-height:1.7;color:#5a6472}' +
 	'.mt-lname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
 	'.mt-lrow .r{flex:none;color:#8a94a3}' +
-	'.mt-hint{font-size:12px;color:#8a94a3;margin-top:14px;text-align:center}';
+	'.mt-hint{font-size:12px;color:#8a94a3;margin-top:14px;text-align:center}' +
+	'.mt-card:active{border-color:#9fc3e8}' +
+	'.mt-vjoin{display:none;width:2px;height:16px;background:#cfd6e0;margin:0 auto;flex:none}' +
+	'.mt-rootrow{width:min(560px,92%)}' +
+	'.mt-modal{position:fixed;inset:0;z-index:2000;background:rgba(20,30,45,.45);' +
+		'display:flex;align-items:flex-end;justify-content:center}' +
+	'.mt-sheet{background:#fff;width:100%;max-width:560px;max-height:72vh;overflow-y:auto;' +
+		'border-radius:18px 18px 0 0;padding:4px 16px 16px;box-shadow:0 -8px 28px rgba(20,30,45,.22)}' +
+	'.mt-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+		'padding:12px 0 6px;border-bottom:1px dashed #e3e8ee}' +
+	'.mt-sheet-title{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+	'.mt-close{flex:none;width:32px;height:32px;line-height:30px;text-align:center;font-size:20px;' +
+		'color:#8a94a3;cursor:pointer;border-radius:8px;user-select:none}' +
+	'.mt-close:hover{background:#f0f3f7;color:#44536a}' +
+	'.mt-rows{padding:8px 2px 2px}' +
+	'.mt-rows .mt-drow{font-size:13px;padding:5px 0}' +
+	'@media (min-width:641px){.mt-modal{align-items:center}' +
+		'.mt-sheet{border-radius:14px;padding:4px 20px 16px;max-height:76vh}}' +
+	'@media (max-width:640px){' +
+		'.mt-stage{width:auto;padding:16px 10px 14px;border-radius:12px}' +
+		'.mt-kids{flex-direction:column;align-items:stretch;width:auto;margin-top:0}' +
+		'.mt-branch{flex:none;width:auto;align-items:stretch}' +
+		'.mt-branch .mt-kids{padding-left:14px}' +
+		'.mt-conn,.mt-rootconn{display:none}' +
+		'.mt-vjoin{display:block;align-self:center}' +
+		'.mt-card{width:100%;min-width:0;padding:12px 12px 9px}' +
+		'.mt-badge{top:-8px;right:-6px}' +
+		'.mt-list{display:none}' +
+		'.mt-name{font-size:16px;max-width:100%}' +
+		'.mt-ip{font-size:12px}' +
+		'.mt-cap{font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}' +
+		'.mt-hint{font-size:11px;line-height:1.6}' +
+	'}';
 
 return view.extend({
 	openNode: null,
@@ -127,7 +156,7 @@ return view.extend({
 		return E('div', { 'class': 'mt-list' }, rows);
 	},
 
-	buildDetail: function(title, list) {
+	buildRows: function(list) {
 		var self = this;
 		var rows = (list || []).map(function(c) {
 			var label = c.ip ? '%s（%s）'.format(c.name || c.ip, c.ip) : (c.name || c.mac || '');
@@ -141,8 +170,57 @@ return view.extend({
 		});
 		if (!rows.length)
 			rows = [ E('div', { 'class': 'mt-drow' }, E('span', {}, _('暂无在线终端'))) ];
-		return E('div', { 'class': 'mt-detail' },
-			[ E('div', { 'class': 'mt-dtitle' }, title) ].concat(rows));
+		return E('div', { 'class': 'mt-rows' }, rows);
+	},
+
+	closeDetail: function() {
+		this.openNode = null;
+		var back = document.getElementById('mt-modal');
+		if (back) back.remove();
+	},
+
+	findNode: function(key) {
+		var d = this.data;
+		if (!d) return null;
+		if (key == 'main')
+			return {
+				title: '%s · 在线终端 %s 台'.format(d.main.name || d.main.ip, this.badgeText(d.main.clients)),
+				list: d.main.detail
+			};
+		var nd = (d.nodes || []).filter(function(n) { return n.ip == key; })[0];
+		if (!nd) return null;
+		return {
+			title: '%s（%s）· 在线终端 %s 台'.format(nd.label || nd.ip, nd.ip, this.badgeText(nd.clients)),
+			list: nd.detail
+		};
+	},
+
+	showDetail: function(key) {
+		var host = document.getElementById('meshtopo-wrap');
+		if (!host) return;
+		var back = document.getElementById('mt-modal');
+		var info = this.findNode(key);
+		if (!info) {
+			if (back) this.closeDetail();
+			return;
+		}
+		this.openNode = key;
+		if (!back) {
+			back = E('div', { 'id': 'mt-modal', 'class': 'mt-modal' });
+			back.appendChild(E('div', { 'class': 'mt-sheet' }));
+			back.addEventListener('click', function(ev) {
+				if (ev.target === back || (ev.target && ev.target.classList.contains('mt-close')))
+					this.closeDetail();
+			}.bind(this));
+			host.parentNode.appendChild(back);
+		}
+		var sheet = back.firstElementChild;
+		while (sheet.firstChild) sheet.removeChild(sheet.firstChild);
+		sheet.appendChild(E('div', { 'class': 'mt-sheet-head' }, [
+			E('div', { 'class': 'mt-sheet-title' }, info.title),
+			E('div', { 'class': 'mt-close', 'title': _('关闭') }, '×')
+		]));
+		sheet.appendChild(this.buildRows(info.list));
 	},
 
 	makeCard: function(node, isMain) {
@@ -158,16 +236,16 @@ return view.extend({
 		]);
 		card.addEventListener('click', function(ev) {
 			ev.stopPropagation();
-			var key = isMain ? 'main' : node.ip;
-			self.openNode = (self.openNode == key) ? null : key;
-			self.refresh(self.data);
+			self.showDetail(isMain ? 'main' : node.ip);
 		});
 		return card;
 	},
 
 	renderBranch: function(node, children, withConnector) {
 		var self = this;
-		var box = E('div', { 'class': 'mt-branch' }, [ this.makeCard(node, false) ]);
+		var box = E('div', { 'class': 'mt-branch' }, [
+			E('div', { 'class': 'mt-vjoin' }), this.makeCard(node, false)
+		]);
 		var kids = children[node.ip] || [];
 
 		if (withConnector !== false && kids.length) {
@@ -209,25 +287,9 @@ return view.extend({
 			});
 			wrap.appendChild(conn);
 
-			var row = E('div', { 'class': 'mt-kids',
-				'style': 'width:min(560px,92%)' });
+			var row = E('div', { 'class': 'mt-kids mt-rootrow' });
 			roots.forEach(function(n) { row.appendChild(self.renderBranch(n, children, false)); });
 			wrap.appendChild(row);
-		}
-
-		if (this.openNode) {
-			var title, list;
-			if (this.openNode == 'main') {
-				title = '%s · 在线终端 %s 台'.format(d.main.name || d.main.ip, this.badgeText(d.main.clients));
-				list = d.main.detail;
-			} else {
-				var nd = (d.nodes || []).filter(function(n) { return n.ip == self.openNode; })[0];
-				if (nd) {
-					title = '%s（%s）· 在线终端 %s 台'.format(nd.label || nd.ip, nd.ip, this.badgeText(nd.clients));
-					list = nd.detail;
-				}
-			}
-			if (title) wrap.appendChild(this.buildDetail(title, list));
 		}
 
 		wrap.appendChild(E('div', { 'class': 'mt-hint' },
@@ -241,6 +303,7 @@ return view.extend({
 		if (!host || !d) return;
 		while (host.firstChild) host.removeChild(host.firstChild);
 		host.appendChild(this.renderTree(d));
+		if (this.openNode) this.showDetail(this.openNode);
 	},
 
 	load: function() {
