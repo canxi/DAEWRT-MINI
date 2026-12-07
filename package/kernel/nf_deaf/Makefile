@@ -12,10 +12,14 @@ define KernelPackage/nf-deaf
 	TITLE:=nf_deaf Netfilter postrouting hook
 	FILES:=$(PKG_BUILD_DIR)/nf_deaf.ko
 	KCONFIG:=
+	# 禁止随系统启动自动加载：netfilter 钩子常驻内核属于高危行为，
+	# 仅由 /etc/init.d/nf_deaf 在开关开启时 modprobe 按需加载
+	AUTOLOAD:=
 endef
 
 define KernelPackage/nf-deaf/description
-	Netfilter postrouting hook module for FTP related traffic manipulation
+	Netfilter postrouting hook module for TCP traffic faking.
+	Not autoloaded at boot; loaded on demand by /etc/init.d/nf_deaf.
 endef
 
 define Build/Prepare

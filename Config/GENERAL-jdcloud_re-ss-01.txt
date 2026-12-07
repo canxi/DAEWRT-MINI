@@ -126,3 +126,6 @@ CONFIG_PACKAGE_bind-nslookup=y
 CONFIG_PACKAGE_usteer=y
 CONFIG_PACKAGE_luci-app-usteer=y
 CONFIG_PACKAGE_luci-app-meshtopo=y
+# 流量伪装(先旁路验证:kmod 不随开机自动加载,由 init.d 按需 modprobe;测试通过后再迁 cs-02 主路由)
+CONFIG_PACKAGE_kmod-nf-deaf=y
+CONFIG_PACKAGE_luci-app-nf-deaf=y

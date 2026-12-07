@@ -146,6 +146,10 @@ nf_deaf_alloc_and_init_skb(const struct sk_buff *oskb, unsigned int l3hdrsize, u
 	__skb_put(skb, l3hdrsize + thlen);
 	skb_copy_queue_mapping(skb, oskb);
 	dst = dst_clone(skb_dst(oskb));
+	if (unlikely(!dst)) {
+		kfree_skb(skb);
+		return NULL;
+	}
 	skb->dev = dst->dev;
 	skb_dst_set(skb, dst);
 	skb_reset_network_header(skb);
@@ -333,6 +337,7 @@ nf_deaf_xmit4(const struct sk_buff *oskb, const struct iphdr *oiph,
 		th->check += corrupt_checksum;
 	}
 
+	/* 非 0 返回由调用方放行原包：失败仅放弃伪装，不影响原流量 */
 	return nf_deaf_send_generated_skb(skb, state, repeat);
 }
 
@@ -380,6 +385,7 @@ nf_deaf_xmit6(const struct sk_buff *oskb, const struct ipv6hdr *oip6h,
 		th->check += corrupt_checksum;
 	}
 
+	/* 非 0 返回由调用方放行原包：失败仅放弃伪装，不影响原流量 */
 	return nf_deaf_send_generated_skb(skb, state, repeat);
 }
 
@@ -394,6 +400,10 @@ nf_deaf_postrouting_hook4(void *priv, struct sk_buff *skb,
 	if (likely(FIELD_GET(MARK_MAGIC, skb->mark) != 0xdea))
 		return NF_ACCEPT;
 
+	/* 无路由目的信息时不伪造，避免解引用空 dst */
+	if (unlikely(!skb_dst(skb)))
+		return NF_ACCEPT;
+
 	iph = ip_hdr(skb);
 	if (unlikely(iph->protocol != IPPROTO_TCP))
 		return NF_ACCEPT;
@@ -402,13 +412,21 @@ nf_deaf_postrouting_hook4(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 
 	if (unlikely(!pskb_may_pull(skb, skb_transport_offset(skb) + sizeof(*th))))
-		return NF_DROP;
+		return NF_ACCEPT;
 
 	iph = ip_hdr(skb);
 	th = tcp_hdr(skb);
 
+	/* 按 doff 补拉 TCP 选项区，防止后续拷贝选项时越界读 */
+	if (unlikely(!pskb_may_pull(skb, skb_transport_offset(skb) + th->doff * 4)))
+		return NF_ACCEPT;
+
+	iph = ip_hdr(skb);
+	th = tcp_hdr(skb);
+
+	/* 伪造失败只放弃伪装并放行原包，绝不因伪装丢弃用户流量 */
 	if (unlikely(nf_deaf_xmit4(skb, iph, th, state)))
-		return NF_DROP;
+		return NF_ACCEPT;
 
 	delay = FIELD_GET(MARK_DELAY, skb->mark);
 	if (unlikely(!delay))
@@ -428,18 +446,30 @@ nf_deaf_postrouting_hook6(void *priv, struct sk_buff *skb,
 	if (likely(FIELD_GET(MARK_MAGIC, skb->mark) != 0xdea))
 		return NF_ACCEPT;
 
+	/* 无路由目的信息时不伪造，避免解引用空 dst */
+	if (unlikely(!skb_dst(skb)))
+		return NF_ACCEPT;
+
 	ip6h = ipv6_hdr(skb);
 	if (unlikely(ip6h->nexthdr != NEXTHDR_TCP))
 		return NF_ACCEPT;
 
 	if (unlikely(!pskb_may_pull(skb, skb_transport_offset(skb) + sizeof(*th))))
-		return NF_DROP;
+		return NF_ACCEPT;
 
 	ip6h = ipv6_hdr(skb);
 	th = tcp_hdr(skb);
 
+	/* 按 doff 补拉 TCP 选项区，防止后续拷贝选项时越界读 */
+	if (unlikely(!pskb_may_pull(skb, skb_transport_offset(skb) + th->doff * 4)))
+		return NF_ACCEPT;
+
+	ip6h = ipv6_hdr(skb);
+	th = tcp_hdr(skb);
+
+	/* 伪造失败只放弃伪装并放行原包，绝不因伪装丢弃用户流量 */
 	if (unlikely(nf_deaf_xmit6(skb, ip6h, th, state)))
-		return NF_DROP;
+		return NF_ACCEPT;
 
 	delay = FIELD_GET(MARK_DELAY, skb->mark);
 	if (unlikely(!delay))

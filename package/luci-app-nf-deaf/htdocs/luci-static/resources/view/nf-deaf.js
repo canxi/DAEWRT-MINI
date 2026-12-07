@@ -133,19 +133,41 @@ return view.extend({
 
 		o = s.option(form.Flag, 'target_only', _('仅针对指定目标'),
 			_('勾选后，仅当访问下方目标 IP 时进行伪造，其他 IP / 域名访问均不受影响；' +
-				'不勾选则对所有出站 TCP 流量进行伪造（流量会明显增加，请谨慎使用）'));
+				'不勾选则对所有出公网 TCP 流量进行伪造。警告：全流量模式会污染经过本机的全部 TCP 会话，' +
+				'导致 LuCI / SSH / 下游设备上网全部断连（失联），且无法再从页面撤销，请勿轻易开启'));
 		o.rmempty = false;
 		o.default = '1';
 
 		o = s.option(form.Value, 'target_ip', _('目标 IP'),
-			_('仅伪造访问该 IP 的流量，支持 IPv4 / IPv6，例如 135.224.117.8'));
+			_('仅伪造访问该 IP 的流量，支持 IPv4 / IPv6 公网地址，例如 135.224.117.8；' +
+				'内网 / 网关 / 环回地址会被拒绝下发'));
 		o.rmempty = true;
 		o.placeholder = '135.224.117.8';
 		o.datatype = 'ipaddr';
 		o.depends('target_only', '1');
 		o.validate = function(section_id, value) {
+			var parts, first;
+
 			if (!value)
 				return _('已选择仅针对指定目标，必须填写目标 IP');
+
+			if (value.indexOf(':') < 0) {
+				parts = value.split('.');
+				first = +parts[0];
+				if (first === 0 || first === 10 || first === 127)
+					return _('目标不能为环回 / 内网地址：对网关或 LAN 方向伪造会立刻污染 LuCI / SSH 会话导致失联');
+				if (first === 172 && +parts[1] >= 16 && +parts[1] <= 31)
+					return _('目标不能为内网地址：对网关或 LAN 方向伪造会立刻污染 LuCI / SSH 会话导致失联');
+				if (first === 192 && +parts[1] === 168)
+					return _('目标不能为内网地址：对网关或 LAN 方向伪造会立刻污染 LuCI / SSH 会话导致失联');
+				if (first === 169 && +parts[1] === 254)
+					return _('目标不能为链路本地地址');
+			} else {
+				first = value.toLowerCase();
+				if (first === '::1' || /^f[cd]/.test(first) || /^fe[89ab]/.test(first))
+					return _('目标不能为环回 / 内网 / 链路本地地址：对网关方向伪造会立刻导致失联');
+			}
+
 			return true;
 		};
 
@@ -154,6 +176,14 @@ return view.extend({
 		o.rmempty = true;
 		o.placeholder = '80';
 		o.datatype = 'port';
+
+		o = s.option(form.Flag, 'allow_all', _('允许全流量伪装'),
+			_('强制授权「不指定目标」模式：对所有出公网 TCP 会话注入伪造报文。' +
+				'这会污染经过本机的全部 TCP 会话（包括 LuCI / SSH / 代理流量），导致失联，' +
+				'仅在明确理解风险且能通过 SSH 救援时开启'));
+		o.rmempty = false;
+		o.default = '0';
+		o.depends('target_only', '0');
 
 		o = s.option(form.Value, 'repeat', _('额外重复份数'),
 			_('每个触发报文额外注入的重复伪造报文个数（0 - 7），一般保持 0 即可'));
