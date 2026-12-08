@@ -1,13 +1,7 @@
 {
-	"admin/addons": {
-		"title": "附加包",
-		"order": 90,
-		"action": { "type": "firstchild" }
-	},
-
-	"admin/addons/nf-deaf": {
+	"admin/services/nf-deaf": {
 		"title": "流量伪装",
-		"order": 10,
+		"order": 85,
 		"action": {
 			"type": "view",
 			"path": "nf-deaf"

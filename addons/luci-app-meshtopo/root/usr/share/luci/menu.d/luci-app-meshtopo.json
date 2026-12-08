@@ -1,13 +1,7 @@
 {
-	"admin/addons": {
-		"title": "附加包",
-		"order": 90,
-		"action": { "type": "firstchild" }
-	},
-
-	"admin/addons/meshtopo": {
+	"admin/services/meshtopo": {
 		"title": "Mesh 拓扑",
-		"order": 30,
+		"order": 87,
 		"action": {
 			"type": "view",
 			"path": "meshtopo"
