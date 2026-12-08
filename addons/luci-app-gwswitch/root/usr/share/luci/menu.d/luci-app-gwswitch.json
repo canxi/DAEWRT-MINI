@@ -1,7 +1,13 @@
 {
-	"admin/network/gwswitch": {
+	"admin/addons": {
+		"title": "附加包",
+		"order": 90,
+		"action": { "type": "firstchild" }
+	},
+
+	"admin/addons/gwswitch": {
 		"title": "网关分流",
-		"order": 40,
+		"order": 20,
 		"action": { "type": "firstchild" },
 		"depends": {
 			"uci": {
@@ -10,7 +16,7 @@
 		}
 	},
 
-	"admin/network/gwswitch/overview": {
+	"admin/addons/gwswitch/overview": {
 		"title": "设备分流",
 		"order": 10,
 		"action": {
@@ -24,7 +30,7 @@
 		}
 	},
 
-	"admin/network/gwswitch/settings": {
+	"admin/addons/gwswitch/settings": {
 		"title": "基本设置",
 		"order": 20,
 		"action": {
