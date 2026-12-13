@@ -18,7 +18,7 @@ api:
     auth:
       type: basic
       username: "admin"
-      password: "CHANGE-ME"   # 仓库保留占位符;实际部署(.3)为 admin/admin,改密码直接改 /etc/oxidns/config.yaml
+      password: "CHANGE-ME"   # 仓库保留占位符;实际密码以路由器 /etc/oxidns/config.yaml 为准(内网弱密码,首次部署后自行修改)
     webui:
       root: "/usr/share/oxidns/webui"
 

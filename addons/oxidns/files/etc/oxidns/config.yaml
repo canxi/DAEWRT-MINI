@@ -2,7 +2,7 @@
 # OxiDNS 固件预置配置（本文件由 addons/oxidns 包以 conffile 烧入，
 # sysupgrade 保配置升级自动保留；运行期直接在 LuCI -> OxiDNS -> Configuration 改）
 # 参考/本地调试主副本: Config/oxidns-config.yaml（密码占位符 CHANGE-ME，
-# 固件包内默认 admin/admin，纯内网使用）
+# 固件包内默认为内网弱密码，见下方 auth 配置，纯内网使用）
 #
 # 架构: LAN 客户端 -> dae 劫持 :53 -> dae dns 唯一上游 = 本机 OxiDNS :5335
 #       OxiDNS 缓存 + 分流:
