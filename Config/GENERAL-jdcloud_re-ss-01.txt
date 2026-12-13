@@ -7,6 +7,9 @@
 # 内核自带 BTF(CONFIG_KERNEL_DEBUG_INFO_BTF=y),依赖用 vmlinux-btf-builtin 替身包满足
 CONFIG_PACKAGE_luci-app-honk=y
 CONFIG_PACKAGE_vmlinux-btf-builtin=y
+# OxiDNS: DNS 缓存+分流引擎(honk dns 唯一上游,详见 addons/oxidns/)
+CONFIG_PACKAGE_oxidns=y
+CONFIG_PACKAGE_luci-app-oxidns=y
 CONFIG_PACKAGE_luci-app-samba4=y
 # CONFIG_PACKAGE_luci-app-openlist2=y
 CONFIG_PACKAGE_luci-app-ramfree=y

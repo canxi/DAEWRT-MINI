@@ -1,0 +1,100 @@
+# ============================================================
+# OxiDNS 固件预置配置（本文件由 addons/oxidns 包以 conffile 烧入，
+# sysupgrade 保配置升级自动保留；运行期直接在 LuCI -> OxiDNS -> Configuration 改）
+# 参考/本地调试主副本: Config/oxidns-config.yaml（密码占位符 CHANGE-ME，
+# 固件包内默认 admin/admin，纯内网使用）
+#
+# 架构: LAN 客户端 -> dae 劫持 :53 -> dae dns 唯一上游 = 本机 OxiDNS :5335
+#       OxiDNS 缓存 + 分流:
+#         geosite(cn/douyin/bytedance) -> 国内 DoH 直连(阿里+腾讯竞速)
+#         其余 -> 国外 DoH 走代理(8.8.8.8/1.1.1.1 竞速)
+# 注意:
+#   1. OxiDNS 只监听 127.0.0.1:5335(非 53 端口,避开 dae 的 DNS 劫持)
+#   2. 上游全部用 IP 型 DoH(443),不要用域名型,否则 bootstrap 查询
+#      是 53 端口 UDP,会被 dae 劫持造成回环
+#   3. geosite.dat 直接引用 honk 的 /usr/share/honk/geosite.dat
+#      (update-geodata.sh 更新 dat 后会热重载 oxidns)
+#   4. 改完先校验: oxidns check -c /etc/oxidns/config.yaml -d /var/lib/oxidns
+# ============================================================
+
+api:
+  http:
+    listen: "0.0.0.0:9199"
+    auth:
+      type: basic
+      username: "admin"
+      password: "admin"
+    webui:
+      root: "/usr/share/oxidns/webui"
+
+plugins:
+  # 大陆域名集: cn + douyin + bytedance 并集
+  # (抖音补丁在这里生效;若升级 dat 后某分类消失,启动会报 selector 无规则,
+  #  可先验证: oxidns export-dat --kind geosite --file /usr/share/honk/geosite.dat --selector douyin --out-dir /tmp)
+  - tag: geosite_cn
+    type: geosite
+    args:
+      file: "/usr/share/honk/geosite.dat"
+      selectors: ["cn", "douyin", "bytedance"]
+
+  # TTL 感知缓存(含负缓存),多客户端共享
+  - tag: cache_main
+    type: cache
+    args:
+      size: 8192
+      short_circuit: true
+      cache_negative: true
+
+  # 国内上游: 阿里 + 腾讯 DoH 并发竞速取最快
+  # 223.5.5.5 / 120.53.53.53 是国内 IP,dae 按 dip(geoip:cn) 直连
+  - tag: forward_cn
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: "https://223.5.5.5/dns-query"
+          timeout: 3s
+        - addr: "https://120.53.53.53/dns-query"
+          timeout: 3s
+
+  # 国外上游: 8.8.8.8 / 1.1.1.1 非 cn IP,dae 兜底走 proxy
+  - tag: forward_foreign
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: "https://8.8.8.8/dns-query"
+          timeout: 5s
+        - addr: "https://1.1.1.1/dns-query"
+          timeout: 5s
+
+  # 主链: 缓存 -> cn 域名走国内 -> 未命中(非 cn)走国外
+  - tag: seq_main
+    type: sequence
+    args:
+      - exec: "$cache_main"
+      - matches: "qname $geosite_cn"
+        exec: "$forward_cn"
+      - matches: "!has_resp"
+        exec: "$forward_foreign"
+
+  # 只监听本机回环,仅供 dae 查询;不对 LAN 暴露
+  - tag: udp_oxidns
+    type: udp_server
+    args:
+      entry: "seq_main"
+      listen: "127.0.0.1:5335"
+
+  - tag: tcp_oxidns
+    type: tcp_server
+    args:
+      entry: "seq_main"
+      listen: "127.0.0.1:5335"
+
+  # 可选: 查询审计落 SQLite,WebUI 可看每条查询走了哪条链,
+  # 用于持续发现"未被 cn 分类收录的国内域名"(查询日志与统计在 WebUI)
+  # - tag: recorder_main
+  #   type: query_recorder
+  #   args:
+  #     path: "/var/lib/oxidns/query-recorder.sqlite"
+  #     retention_days: 7

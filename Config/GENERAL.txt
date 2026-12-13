@@ -7,6 +7,11 @@
 # 内核自带 BTF(CONFIG_KERNEL_DEBUG_INFO_BTF=y),依赖用 vmlinux-btf-builtin 替身包满足
 CONFIG_PACKAGE_luci-app-honk=y
 CONFIG_PACKAGE_vmlinux-btf-builtin=y
+# OxiDNS: DNS 缓存+分流引擎(honk dns 唯一上游 127.0.0.1:5335,预编译二进制包;
+# 抖音等国内 App 卡顿修复:geosite cn/douyin/bytedance 走国内 DoH,其余走代理;
+# 配置见 addons/oxidns/files/etc/oxidns/config.yaml,WebUI :9199 admin/admin)
+CONFIG_PACKAGE_oxidns=y
+CONFIG_PACKAGE_luci-app-oxidns=y
 CONFIG_PACKAGE_luci-app-samba4=y
 # CONFIG_PACKAGE_luci-app-openlist2=y
 CONFIG_PACKAGE_luci-app-ramfree=y

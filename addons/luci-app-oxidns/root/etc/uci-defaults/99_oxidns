@@ -1,0 +1,5 @@
+#!/bin/sh
+# 固件已预装 oxidns core(LuCI -> OxiDNS -> Core 页显示已安装,无需下载),
+# 开机自启;honk 的 dns 唯一上游指向本服务(127.0.0.1:5335),禁用会导致全网 DNS 解析失败
+[ -x /etc/init.d/oxidns ] && /etc/init.d/oxidns enable
+exit 0

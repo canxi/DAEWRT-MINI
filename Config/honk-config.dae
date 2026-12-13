@@ -43,27 +43,19 @@ dns {
     ipversion_prefer: 4
 
     upstream {
-        # IP 型 upstream 不依赖系统 DNS 解析,直接按 routing 走:
-        # alidns 是 cn IP -> 直连;8.8.8.8 非 cn -> fallback 走代理出去,天然抗污染
-        alidns: 'udp://223.5.5.5:53'
-        googledns: 'tcp://8.8.8.8:53'
+        # 唯一上游 = 本机 OxiDNS(缓存+分流: cn/douyin/bytedance->国内DoH,其余->国外DoH)
+        # 配套: /etc/oxidns/config.yaml(Config/oxidns-config.yaml),接入见 2026-12-13 记录
+        # 回滚: 恢复下方注释的原始双上游结构
+        oxidns: 'udp://127.0.0.1:5335'
+        # alidns: 'udp://223.5.5.5:53'
+        # googledns: 'tls://8.8.8.8:853'
     }
     routing {
         request {
-            # 大陆域名走阿里(Loyalsoldier 版 dat 中 cn 已并入 china-list,两个都写是换官方 dat 的保险)
-            qname(geosite: cn, geosite: china-list) -> alidns
-            # Google 大陆可直连部分
-            qname(geosite: google@cn) -> alidns
-            # 想去广告就取消下一行注释
-            # qname(geosite: category-ads-all) -> block
-            fallback: googledns
+            # 分流已移交 OxiDNS,dae 只透传
+            fallback: oxidns
         }
         response {
-            upstream(googledns) -> accept
-            # 内网域名(DDNS/NAS)直接放行,别转去 googledns 打转
-            ip(geoip: private) -> accept
-            # alidns 答案不是国内 IP -> 疑似污染,换 googledns 重查
-            !ip(geoip: cn) -> googledns
             fallback: accept
         }
     }
