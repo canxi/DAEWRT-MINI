@@ -21,14 +21,16 @@ PKG_SOURCE_URL:=https://github.com/svenshi/oxidns/releases/download/v$(PKG_VERSI
 PKG_HASH:=2e58721f840c3a4f1b92ed953857f14a65d2e825f8072917c262f7e34e2f21bd
 
 # 归档顶层直接是文件(oxidns/config.yaml/webui/),无版本子目录,
-# 默认解包即落 $(PKG_BUILD_DIR);仅 aarch64 目标构建(全系机型 ipq60xx)
-PKGARCH:=aarch64_generic
+# 默认解包即落 $(PKG_BUILD_DIR)。不设 PKGARCH:本机型目标是
+# aarch64_cortex-a53(qualcommax/ipq60xx),预编译静态二进制对任意 aarch64 通用,
+# 在 Package 定义内用 @aarch64 依赖约束即可
 
 include $(INCLUDE_DIR)/package.mk
 
 define Package/oxidns
   SECTION:=net
   CATEGORY:=Network
+  DEPENDS:=@aarch64
   TITLE:=Rust DNS policy engine with TTL cache and split resolution
   URL:=https://github.com/svenshi/oxidns
 endef
