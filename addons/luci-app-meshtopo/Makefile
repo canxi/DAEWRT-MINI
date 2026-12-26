@@ -12,7 +12,7 @@ PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-or-later
 
 LUCI_TITLE:=Tree style mesh network topology view
-LUCI_DEPENDS:=+iw +usteer +uhttpd
+LUCI_DEPENDS:=+iw +uhttpd
 PKGARCH:=all
 
 include $(TOPDIR)/feeds/luci/luci.mk

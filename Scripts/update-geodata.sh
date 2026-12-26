@@ -99,18 +99,6 @@ if [ "$updated" = "1" ]; then
     fi
 fi
 
-# oxidns 的 geosite 直接引用 /usr/share/honk/geosite.dat（honk dns 的唯一上游），
-# dat 实际更新过时热重载 oxidns 同步加载新分类（SIGHUP，不断 DNS 服务）
-if [ "$updated" = "1" ]; then
-    if pgrep -x oxidns >/dev/null 2>&1; then
-        if /etc/init.d/oxidns reload; then
-            log "oxidns 已重载新 geosite"
-        else
-            log "oxidns 重载失败，可查看 logread | grep oxidns"
-        fi
-    else
-        log "oxidns 未在运行，跳过重载"
-    fi
-fi
+# OxiDNS 已于 2026-12-26 移除(实测不好用),geosite 更新后只需重启 honk 即可
 
 exit 0

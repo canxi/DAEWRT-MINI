@@ -5,7 +5,7 @@
 #   - 角色/父节点: /etc/config/meshtopo + network.lan.gateway(由固件烧入)
 #   - 回程类型  : 网关 MAC 在 br-lan 上的实学端口(物理口=有线,mesh 口=无线)
 #   - 回程信号  : 802.11s mpath 到 Controller mesh MAC 的下一跳 RSSI
-#   - 终端      : usteer/hostapd 的无线关联 + br-lan FDB 的物理口有线终端
+#   - 终端      : hostapd 的无线关联 + br-lan FDB 的物理口有线终端
 # Controller 自描述时用 MESH_SELF_ONLY=1 调本脚本,避免递归访问 CGI。
 
 . /lib/functions.sh
@@ -78,9 +78,9 @@ add_client() {
 	CLIENT_ENTRIES="$CLIENT_ENTRIES{\"mac\":\"$(jesc "$mac")\",\"signal\":\"$(jesc "$sig")\",\"link\":\"$(jesc "$link")\",\"port\":\"$(jesc "$port")\"}"
 }
 
-# 无线:usteer 优先(集群视角),hostapd 兜底
+# 无线:hostapd 逐 AP 汇总(usteer 已于 2026-12-26 移除,纯终端 802.11kv 漫游)
 extract_wireless() {
-	# usteer connected_clients / hostapd get_clients 里 MAC 是 JSON 对象的 key,
+	# hostapd get_clients 里 MAC 是 JSON 对象的 key,
 	# 不是 "mac"/"address" 字段;必须匹配 key 才能在后面的 signal 行归属到它。
 	awk '
 		/"[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]"[[:space:]]*:/ {
@@ -99,13 +99,10 @@ extract_wireless() {
 	'
 }
 
-RAW=$(ubus call usteer connected_clients 2>/dev/null)
-[ -z "$RAW" ] && RAW=$(ubus call usteer get_clients 2>/dev/null)
-if [ -z "$RAW" ]; then
-	for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
-		RAW="$RAW$(ubus call "$obj" get_clients 2>/dev/null)"
-	done
-fi
+RAW=""
+for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
+	RAW="$RAW$(ubus call "$obj" get_clients 2>/dev/null)"
+done
 WIRELESS_TMP=$(mktemp)
 printf '%s' "$RAW" | extract_wireless > "$WIRELESS_TMP"
 while read -r mac sig; do

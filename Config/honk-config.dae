@@ -43,19 +43,26 @@ dns {
     ipversion_prefer: 4
 
     upstream {
-        # 唯一上游 = 本机 OxiDNS(缓存+分流: cn/douyin/bytedance->国内DoH,其余->国外DoH)
-        # 配套: /etc/oxidns/config.yaml(Config/oxidns-config.yaml),接入见 2026-12-13 记录
-        # 回滚: 恢复下方注释的原始双上游结构
-        oxidns: 'udp://127.0.0.1:5335'
-        # alidns: 'udp://223.5.5.5:53'
-        # googledns: 'tls://8.8.8.8:853'
+        # 2026-12-26 回滚:OxiDNS 实测不好用已移除,恢复 dae 内部双上游分流
+        # (参照 emoeem《dae 深度》模板1:cn 走 alidns,其余走 googledns)
+        # alidns 是 cn IP -> routing 直连;googledns 是非 cn IP -> routing 兜底走 proxy
+        alidns: 'udp://223.5.5.5:53'
+        googledns: 'tls://8.8.8.8:853'
     }
     routing {
         request {
-            # 分流已移交 OxiDNS,dae 只透传
-            fallback: oxidns
+            # 广告域名拒绝解析
+            qname(geosite: category-ads-all) -> reject
+            # 大陆域名走国内 DNS;douyin/bytedance 不在 cn 大列表里但国内直连,
+            # 保留 2026-12-13 修抖音卡顿的结论(当时 OxiDNS 靠这两个分类做的分流)
+            qname(geosite: cn, geosite: douyin, geosite: bytedance) -> alidns
+            fallback: googledns
         }
         response {
+            # googledns 的应答直接接受,避免循环重查
+            upstream(googledns) -> accept
+            # 非国内域名却解析回私网地址 = 被污染,用 googledns 重查
+            ip(geoip: private) && !qname(geosite: cn) -> googledns
             fallback: accept
         }
     }
@@ -80,8 +87,8 @@ routing {
     dip(224.0.0.0/4, 'ff00::/8') -> direct
     dip(geoip: private) -> direct
 
-    # 大陆白名单
-    domain(geosite: cn, geosite: china-list) -> direct
+    # 大陆白名单(douyin/bytedance 补 geosite:cn 的漏,与 dns 段分流口径一致)
+    domain(geosite: cn, geosite: china-list, geosite: douyin, geosite: bytedance) -> direct
     dip(geoip: cn) -> direct
 
     # 其余按需自行添加(PT 直连/Telegram/v6 block 等)
