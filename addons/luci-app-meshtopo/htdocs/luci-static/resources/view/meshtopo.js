@@ -17,17 +17,22 @@ var svgRouter = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="46" 
 	'<rect x="40" y="26" width="16" height="8" rx="2" fill="#33414f"/></svg>';
 
 var css = '' +
-	'.mt-stage{width:min(720px,96%);margin:0 auto;padding:26px 16px 20px;background:#f8fafc;' +
+	// 组件域内统一 border-box:width:100% 含 padding/border,否则 content-box 会把卡片
+	// 撑出容器(实测恰好多出 padding36+border2=38px,压到相邻卡片上)
+	'.mt-stage,.mt-stage *,.mt-modal,.mt-modal *{box-sizing:border-box}' +
+	'.mt-stage{width:min(760px,96%);margin:0 auto;padding:26px 16px 20px;background:#f8fafc;' +
 		'border:1px solid #e6ebf2;border-radius:16px;box-shadow:0 2px 12px rgba(30,40,60,.05)}' +
 	'.mt-wrap{display:flex;flex-direction:column;align-items:center;width:100%}' +
 	'.mt-vline{width:2px;height:18px;background:#cfd6e0}' +
 	'.mt-card{position:relative;background:#fff;border:1px solid #e3e8ee;border-radius:14px;padding:14px 18px 10px;' +
-		'text-align:center;box-shadow:0 3px 12px rgba(30,40,60,.10);min-width:190px;cursor:pointer}' +
+		'text-align:center;box-shadow:0 3px 12px rgba(30,40,60,.10);min-width:220px;' +
+		'cursor:pointer;display:flex;flex-direction:column;width:100%;flex:1}' +
+		'.mt-card.mt-main{width:min(430px,100%);flex:none}' +
 	'.mt-badge{position:absolute;top:-9px;right:-9px;min-width:22px;height:22px;line-height:22px;' +
 		'border-radius:50%;background:#2f81f7;color:#fff;font-size:12px;font-weight:600}' +
 	'.mt-card:hover{border-color:#9fc3e8}' +
 	'.mt-card.mt-offline{opacity:.45}' +
-	'.mt-name{font-size:15px;font-weight:600;margin-top:6px;max-width:220px;overflow:hidden;' +
+	'.mt-name{font-size:15px;font-weight:600;margin-top:6px;max-width:100%;overflow:hidden;' +
 		'text-overflow:ellipsis;white-space:nowrap}' +
 	'.mt-ip{font-size:12px;color:#8a94a3;margin-top:3px}' +
 	'.mt-cap{display:inline-block;font-size:12px;padding:3px 11px;border-radius:999px;' +
@@ -37,8 +42,8 @@ var css = '' +
 	'.mt-cap.bad{background:#fdeceb;border-color:#f0c8c5;color:#9c2b26}' +
 	'.mt-cap.wire{background:#e8f7ec;border-color:#bfe6c8;color:#256b34}' +
 	'.mt-cap.self{background:#e8f0fe;border-color:#bcd2f5;color:#1a56c4}' +
-	'.mt-branch{display:flex;flex-direction:column;align-items:center;flex:0 0 50%}' +
-	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:22px}' +
+	'.mt-branch{display:flex;flex-direction:column;align-items:stretch;flex:1 1 0;min-width:0}' +
+	'.mt-kids{display:flex;justify-content:center;width:100%;margin-top:22px;align-items:stretch;gap:16px}' +
 	'.mt-conn{position:relative;width:100%;height:18px}' +
 	'.mt-conn .stub{position:absolute;left:50%;top:0;width:3px;height:18px;background:#7d8da3;border-radius:2px}' +
 	'.mt-conn .bar{position:absolute;left:25%;width:50%;top:17px;height:3px;background:#7d8da3;border-radius:2px}' +
@@ -50,14 +55,15 @@ var css = '' +
 		'border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid #7d8da3}' +
 	'.mt-drow{display:flex;justify-content:space-between;font-size:12px;padding:3px 0}' +
 	'.mt-drow .sig{color:#8a94a3}' +
-	'.mt-list{margin-top:8px;border-top:1px dashed #e3e8ee;padding:5px 2px 2px;text-align:left;font-size:11px}' +
+	'.mt-list{margin-top:8px;border-top:1px dashed #e3e8ee;padding:5px 2px 2px;text-align:left;font-size:11px;flex:1}' +
 	'.mt-lrow{display:flex;justify-content:space-between;gap:8px;line-height:1.7;color:#5a6472}' +
 	'.mt-lname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
 	'.mt-lrow .r{flex:none;color:#8a94a3}' +
+	'.mt-lrow.mt-more{justify-content:center;color:#2f81f7;padding-top:2px}' +
 	'.mt-hint{font-size:12px;color:#8a94a3;margin-top:14px;text-align:center}' +
 	'.mt-card:active{border-color:#9fc3e8}' +
 	'.mt-vjoin{display:none;width:2px;height:16px;background:#cfd6e0;margin:0 auto;flex:none}' +
-	'.mt-rootrow{width:min(560px,92%)}' +
+	'.mt-rootrow{width:min(680px,94%)}' +
 	'.mt-modal{position:fixed;inset:0;z-index:2000;background:rgba(20,30,45,.45);' +
 		'display:flex;align-items:flex-end;justify-content:center}' +
 	'.mt-sheet{background:#fff;width:100%;max-width:560px;max-height:72vh;overflow-y:auto;' +
@@ -141,16 +147,22 @@ return view.extend({
 
 	miniList: function(list) {
 		var self = this;
-		var rows = (list || []).map(function(c) {
+		var MAX = 4;
+		var items = list || [];
+		var rows = items.slice(0, MAX).map(function(c) {
 			var label = c.ip ? '%s（%s）'.format(c.name || c.ip, c.ip) : (c.name || c.mac || '');
 			var right = self.clientShort(c);
 			if (c.gw)
-				right += ' · ' + _('网关 %s').format(c.gw);
+				// 网关缩写:去掉固定网段前缀(192.168.68.x),右侧信息变短给名称留空间
+				right += ' · ' + _('网关 %s').format(String(c.gw).replace(/^192\.168\.68\./, '.'));
 			return E('div', { 'class': 'mt-lrow' }, [
 				E('span', { 'class': 'mt-lname', 'title': label }, label),
 				E('span', { 'class': 'r' }, right)
 			]);
 		});
+		if (items.length > MAX)
+			rows.push(E('div', { 'class': 'mt-lrow mt-more' },
+				E('span', {}, _('还有 %s 台,点击卡片查看全部').format(items.length - MAX))));
 		if (!rows.length)
 			rows = [ E('div', { 'class': 'mt-lrow' }, E('span', {}, _('无在线终端'))) ];
 		return E('div', { 'class': 'mt-list' }, rows);
@@ -225,7 +237,8 @@ return view.extend({
 
 	makeCard: function(node, isMain) {
 		var self = this;
-		var card = E('div', { 'class': 'mt-card' + (node.link == 'down' ? ' mt-offline' : '') }, [
+		var card = E('div', { 'class': 'mt-card' + (isMain ? ' mt-main' : '') +
+			(node.link == 'down' ? ' mt-offline' : '') }, [
 			E('div', { 'class': 'mt-badge' }, self.badgeText(node.clients)),
 			E('div', {}, svgRouter),
 			E('div', { 'class': 'mt-cap ' + (isMain ? 'self' : self.capClass(node)) },
