@@ -229,7 +229,8 @@ kick() {
 		done
 	done
 
-	# 其余设备:按 meshtopo 心跳数据定位所在节点,写入踢线指令文件(由心跳响应下发)
+	# 其余设备:按 meshtopo 心跳数据定位所在节点,写入踢线指令文件(由心跳响应下发);
+	# 命中即止(一台终端只会关联在一个 AP 上,多发无益)
 	for m in $MACS; do
 		for njson in /tmp/meshtopo/nodes/*.json; do
 			[ -f "$njson" ] || continue
@@ -239,30 +240,22 @@ kick() {
 			printf '%s\n' "$m" >> "/tmp/gwswitch_kicks/$nnode"
 			fwd=$((fwd + 1))
 			fwd_macs="$fwd_macs $m"
+			break
 		done
 	done
 
-	# 有线/不可达设备:hostapd 踢不到,del_client/转发都覆盖不了——
-	# 对其中“固定 IP”的设备精准重置租约(删除其租约行并重启 dnsmasq):
-	# 设备下次 DHCP 交互(renew/重连)时被 NAK 重新 DISCOVER,固定 IP 与新网关保证生效;
-	# 动态设备无需此操作(renew 时按当前配置重新下发 option,网关自动生效)。
-	local FIX_MACS=""
-	fix_cb() {
-		local fm ip
-		config_get fm "$1" mac ""
-		config_get ip "$1" ip ""
-		[ -n "$ip" ] && FIX_MACS="$FIX_MACS $(printf '%s' "$fm" | tr 'A-F' 'a-f')"
-	}
-	config_foreach fix_cb device
+	# 有线/离线/不可达设备:hostapd 踢不到,del_client/转发都覆盖不了——
+	# 统一重置租约(删除租约行并重启 dnsmasq):设备下次 DHCP 交互(renew/重连)时
+	# 被要求重新 DISCOVER,按当前 tag 配置拿到新网关;配合 1h 租约(50% 时刻续租),
+	# 有线设备最迟约 30 分钟生效,重连/续租立即生效;离线设备上线即生效。
+	local lease_reset=0 tmpf
 
 	wired=""
 	for m in $MACS; do
 		case " $hit_macs $fwd_macs " in
 			*" $m "*) continue ;;
 		esac
-		case " $FIX_MACS " in
-			*" $m "*) wired="$wired $m" ;;
-		esac
+		wired="$wired $m"
 	done
 
 	if [ -n "$wired" ]; then
@@ -275,7 +268,7 @@ kick() {
 			done
 			mv "$tmpf" /tmp/dhcp.leases 2>/dev/null
 			/etc/init.d/dnsmasq restart >/dev/null 2>&1
-			gw_log "有线/不可达的固定 IP 设备租约已重置($lease_reset 台): 下次续租/重连时生效;如需立即生效请在设备上执行 ipconfig /renew"
+			gw_log "有线/离线设备的租约已重置($lease_reset 台): 下次续租/重连即按新网关生效(租约 1h,最迟约 30 分钟);如需立即生效请在设备上执行 ipconfig /renew"
 		fi
 	fi
 

@@ -111,6 +111,15 @@ exit 0
 EOF
 fi
 
+#所有机型:DHCP 租约 1h(网关分流等按租约生效的配置变更,全网传播上限约 30 分钟;
+#家用终端规模下续租负载可忽略)
+cat > ./files/etc/uci-defaults/99_dhcp_lease <<'EOF'
+#!/bin/sh
+uci -q set dhcp.lan.leasetime='1h'
+uci -q commit dhcp
+exit 0
+EOF
+
 #所有机型:按编译角色烧入 Mesh 控制面身份(主路由=controller,两个哑节点=agent)
 #与 99_node_role 分开,避免独立路由机型漏写 role 导致所有设备都当 agent
 #token 读取优先级:机型 Config/GENERAL-<device>.txt > Config/GENERAL.txt > 内置默认值

@@ -135,7 +135,7 @@ return view.extend({
 	},
 
 	/* 勾选保存:parse 收集 UI 值 -> UCI 增删(勾=入清单+备注设备名/IP,取消=移除) -> 写暂存 ->
-	 * 落盘 -> init.d apply -> 刷新状态/设备表/清单 */
+	 * 落盘 -> init.d apply -> 自动踢线(勾选即生效,免手动强制生效) -> 刷新状态/设备表/清单 */
 	handleSaveCheckboxes: function(ev) {
 		var self = this;
 
@@ -148,14 +148,34 @@ return view.extend({
 		}).then(function() {
 			return fs.exec(GW_INIT, ['apply']).catch(function() {});
 		}).then(function() {
+			/* 勾选即生效:apply 后自动踢线,无线终端数秒内拿到新网关;
+			 * 有线/离线设备由 kick 内的租约重置覆盖(租约 1h,最迟约 30 分钟) */
+			return fs.exec(GW_INIT, ['kick']).catch(function() { return null; });
+		}).then(function(res) {
+			var st = parseKV(res);
+			var msg = st && st.kicked != null && st.kicked !== '-1'
+				? _('已保存并应用:踢线 %s 台无线终端(数秒内生效)').format(st.kicked)
+				: _('已保存并应用:勾选设备已同步到分流清单(备注为设备名,无设备名用 IP)');
+
+			if (st && st.kicked != null && st.kicked !== '-1') {
+				var fwd = parseInt(st.forwarded || '0', 10) || 0;
+				var rst = parseInt(st.reset || '0', 10) || 0;
+
+				if (fwd > 0)
+					msg += _('，另 %d 台经节点转发').format(fwd);
+
+				if (rst > 0)
+					msg += _('；%d 台有线/离线设备已重置租约(最长约 30 分钟内生效)').format(rst);
+			}
+
+			ui.addNotification(null, E('p', {}, msg), 'info');
+
 			return self.refreshDevices();
 		}).then(function() {
 			/* 重新拉配置并重建清单区,让自动添加/移除的行立即可见 */
 			return uci.load('gwswitch').then(function() {
 				return self.refreshList();
 			});
-		}).then(function() {
-			ui.addNotification(null, E('p', {}, _('已保存并应用:勾选设备已同步到分流清单(备注为设备名,无设备名用 IP)')), 'info');
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {}, _('保存/应用失败: %s').format(e.message ? e.message : e)), 'error');
 		});
@@ -336,7 +356,8 @@ return view.extend({
 			E('th', { 'class': 'th' }, _('设备名')),
 			E('th', { 'class': 'th' }, _('IP 地址')),
 			E('th', { 'class': 'th' }, _('MAC 地址')),
-			E('th', { 'class': 'th' }, _('当前网关')),
+			E('th', { 'class': 'th', 'title': _('勾选设备显示的是目标网关;设备实际使用需重连/续租后生效(无线已自动踢线,有线最长约 30 分钟)') },
+				_('目标网关')),
 			E('th', { 'class': 'th' }, _('走旁路'))
 		]);
 
@@ -438,7 +459,7 @@ return view.extend({
 				})
 			]),
 			E('div', { 'class': 'cbi-map-descr', 'style': 'opacity:.75;margin-bottom:2px' },
-				_('勾选“走旁路”后点「保存勾选并应用」即分流;取消勾选即停止。已在线设备需续租或点「强制生效」重连;离线租约已标注。')),
+				_('勾选“走旁路”后点「保存勾选并应用」即分流并自动踢线:无线终端数秒内生效;有线设备在下次续租时生效(租约 1h,最长约 30 分钟);离线设备上线即生效。取消勾选即停止。')),
 			actionNode,
 			devTable
 				|| E('div', { 'class': 'cbi-map-descr' },
