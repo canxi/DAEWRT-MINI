@@ -1,0 +1,97 @@
+#!/bin/sh
+# mesh-steer - "谁强连谁"弱信号引导决策器(Controller 侧)
+#
+# 背景:移除 usteer 后漫游纯靠终端 802.11kv 自主决策。终端是粘性的
+# (空闲/灭屏不做后台漫游扫描,链路差到可用边缘也不切)——实测案例:
+# 终端粘在 .3 上 -86dBm,踢出后重扫立刻落到 .2 的 -59dBm。
+# 本脚本打破这种粘性:接近不可用的链路连续两个心跳周期无改善,
+# 踢出当前 AP(禁连 0 秒),终端重扫后自然落到它当时能听到的最强 AP。
+#
+# 设计契约(与 usteer 死角锁死教训对齐):
+#   - 只踢线,永不拒关联;禁连期 0 秒,终端可回连任何 AP(包括原 AP)
+#   - 阈值钉在"接近不可用"(-85dBm),真死角终端最多每 COOLDOWN 秒被
+#     重新选择一次,绝不制造"无网死角"
+#   - 二次采样确认(连续 CONFIRM 个心跳周期),过滤瞬时遮挡/抖动
+#
+# v1 局限:心跳只含已关联终端的信号,其他节点的旁听信号拿不到
+# (需 11k beacon report 让终端回报),故踢线不含"更优候选"预判——
+# 由终端重扫完成"谁强连谁"的最终选择。v2 方向:rrm_beacon_req
+# 收集终端视角,升级为候选感知 BTM 温柔协商。
+#
+# 调用:meshagent CGI 每次心跳落盘后执行(仅 Controller 收到心跳)。
+# 环境变量:MESH_STEER_DRY=1 只记录不动手;MESH_STEER_THRESH 覆盖阈值(测试用)
+
+DRY=${MESH_STEER_DRY:-0}
+THRESH=${MESH_STEER_THRESH:--85}  # 弱信号阈值(dBm,接近不可用)
+CONFIRM=2                          # 连续 N 个心跳周期满足才动作
+COOLDOWN=180                       # 每客户端冷却秒数
+STALE=20                           # 心跳超龄(秒)的节点数据不可信
+STIR=/tmp/meshtopo/steer
+KICKS=/tmp/gwswitch_kicks
+NOW=$(date +%s)
+mkdir -p "$STIR/pending" "$STIR/cool" "$KICKS" 2>/dev/null
+
+# 清理过期状态(pending 2 分钟,cool 6 分钟)
+find "$STIR/pending" -type f -mmin +2 -delete 2>/dev/null
+find "$STIR/cool" -type f -mmin +6 -delete 2>/dev/null
+
+# 汇总全网无线终端观测: "<mac> <node_ip> <signal>";超龄节点数据跳过
+OBS=$(mktemp)
+for f in /tmp/meshtopo/nodes/*.json; do
+	[ -f "$f" ] || continue
+	nip=$(jsonfilter -e '@.ip' < "$f" 2>/dev/null) || continue
+	nts=$(jsonfilter -e '@.ts' < "$f" 2>/dev/null) || continue
+	case "$nts" in ''|*[!0-9]*) continue ;; esac
+	[ $((NOW - nts)) -gt $STALE ] && continue
+	jsonfilter -e '@.clients[@]' < "$f" 2>/dev/null |
+	while read -r c; do
+		[ -n "$c" ] || continue
+		link=$(printf '%s' "$c" | sed -n 's/.*"link":[[:space:]]*"\([^"]*\)".*/\1/p')
+		[ "$link" = "wireless" ] || continue
+		mac=$(printf '%s' "$c" | sed -n 's/.*"mac":[[:space:]]*"\([^"]*\)".*/\1/p')
+		sig=$(printf '%s' "$c" | sed -n 's/.*"signal":[[:space:]]*"\([^"]*\)".*/\1/p')
+		case "$mac" in ''|*[!0-9A-Fa-f:]*) continue ;; esac
+		case "$sig" in ''|*[!0-9-]*) continue ;; esac
+		printf '%s %s %s\n' "$mac" "$nip" "$sig"
+	done >> "$OBS"
+done
+
+# 弱信号 MAC 清单(单遍 awk;一个 MAC 只会关联在一个 AP 上)
+awk -v th="$THRESH" '
+	{ cur[$1] = $3; node[$1] = $2 }
+	END {
+		for (m in cur)
+			if (cur[m]+0 < th+0)
+				print m, node[m], cur[m]
+	}' "$OBS" > "$STIR/weak.$$"
+
+# 逐 MAC 状态机:首次观测挂 pending,下个心跳周期仍满足才执行踢线
+for m in $(cut -d' ' -f1 "$STIR/weak.$$" 2>/dev/null); do
+	[ -n "$m" ] || continue
+	node=$(awk -v w="$m" '$1==w{print $2; exit}' "$STIR/weak.$$")
+	sig=$(awk -v w="$m" '$1==w{print $3; exit}' "$STIR/weak.$$")
+	[ -n "$node" ] || continue
+
+	# 冷却期内跳过
+	cool=$(cat "$STIR/cool/$m" 2>/dev/null)
+	case "$cool" in ''|*[!0-9]*) cool=0 ;; esac
+	[ "$NOW" -lt "$cool" ] && continue
+
+	pf="$STIR/pending/$m"
+	if [ -f "$pf" ]; then
+		# 二次确认:执行踢线(复用 gwswitch 下发通道,Agent 端 del_client 禁连 0s)
+		if [ "$DRY" = "1" ]; then
+			logger -t mesh-steer "DRY: 弱信号引导 $m @ $node (${sig}dBm) 踢出重选,冷却 ${COOLDOWN}s"
+		else
+			printf '%s\n' "$m" >> "$KICKS/$node"
+			logger -t mesh-steer "弱信号引导: $m @ $node (${sig}dBm < ${THRESH}) 踢出重选,冷却 ${COOLDOWN}s"
+			printf '%s\n' "$((NOW + COOLDOWN))" > "$STIR/cool/$m"
+		fi
+		rm -f "$pf"
+	else
+		printf '%s %s\n' "$node" "$sig" > "$pf"
+	fi
+done
+
+rm -f "$STIR/weak.$$" "$OBS"
+exit 0

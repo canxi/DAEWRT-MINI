@@ -48,6 +48,10 @@ tmp=$(mktemp /tmp/meshtopo/nodes/.tmp.XXXXXX)
 printf '%s\n' "$json" > "$tmp"
 mv -f "$tmp" "/tmp/meshtopo/nodes/$safe.json" 2>/dev/null || rm -f "$tmp"
 
+# 谁强连谁:弱信号终端引导决策(mesh-steer),踢线写 /tmp/gwswitch_kicks/<ip>,
+# 与网关分流共用下发通道;仅 Controller 被调用(只有它收到心跳)
+/usr/bin/mesh-steer >/dev/null 2>&1
+
 printf 'Status: 200\nContent-Type: application/json\n\n'
 # 响应可携带网关分流踢线指令(/tmp/gwswitch_kicks/<节点ip>,由 gwswitch kick 写入):
 # Agent 端 mesh-agent 解析 kicks 并本地 del_client;消费即删,旧版 Agent 忽略未知字段不受影响
