@@ -89,6 +89,28 @@ exit 0
 EOF
 fi
 
+#所有机型:固化 5G 信道计划(有线回程 Mesh 三节点错开,前置条件见 docs 3.4)
+#cs-02=36/HE80 独占 36-48;ss-01=149/HE40 与 nn6000=157/HE40 切分 149-161;
+#三块完全不重叠且无 DFS。仅恢复出厂/首刷时生效,运行时改信道(sysupgrade 保留)不受影响
+mkdir -p ./files/etc/uci-defaults
+case "$WRT_DEVICE" in
+	jdcloud_re-cs-02) W5_CH=36;  W5_HT=HE80 ;;
+	jdcloud_re-ss-01) W5_CH=149; W5_HT=HE40 ;;
+	link_nn6000-v2)   W5_CH=157; W5_HT=HE40 ;;
+	*) W5_CH="" ;;
+esac
+if [ -n "$W5_CH" ]; then
+	cat > ./files/etc/uci-defaults/99_wireless_channel <<EOF
+#!/bin/sh
+for s in \$(uci show wireless 2>/dev/null | sed -n "s/wireless\\.\([^.=]*\)\\.band='5g'/\\1/p"); do
+	uci -q set wireless.\$s.channel='$W5_CH'
+	uci -q set wireless.\$s.htmode='$W5_HT'
+done
+uci -q commit wireless
+exit 0
+EOF
+fi
+
 #所有机型:按编译角色烧入 Mesh 控制面身份(主路由=controller,两个哑节点=agent)
 #与 99_node_role 分开,避免独立路由机型漏写 role 导致所有设备都当 agent
 #token 读取优先级:机型 Config/GENERAL-<device>.txt > Config/GENERAL.txt > 内置默认值
