@@ -174,12 +174,8 @@ uci -q commit dropbear
 exit 0
 EOF
 
-#所有机型:代理配置文件属主权限(含订阅凭据,烧入默认 0644 收紧为 0600)
-cat > ./files/etc/uci-defaults/99_honk_perm <<'EOF'
-#!/bin/sh
-[ -f /etc/honk/config.dae ] && chmod 600 /etc/honk/config.dae
-exit 0
-EOF
+# nikki 时代无需代理配置文件权限处理:订阅凭据在 /etc/config/nikki(UCI),
+# sysupgrade 保配置自动保留,包自带默认权限即可。
 
 vlmcsd_patches="./feeds/packages/net/vlmcsd/patches/"
 mkdir -p $vlmcsd_patches && cp -f ../patches/001-fix_compile_with_ccache.patch $vlmcsd_patches

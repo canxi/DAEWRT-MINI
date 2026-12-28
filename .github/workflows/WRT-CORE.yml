@@ -139,16 +139,18 @@ jobs:
 
 
 #############################测试代码####
-      - name: Update honk geodata
+      - name: Update nikki geodata
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
          cd ./wrt
-         # dat 烧入 /usr/share/honk:它在 honk 的 dat 搜索顺序里排在 /usr/share/dae 之前,
-         # 运行期 update-geodata.sh 也写到这个路径(overlay 可写层),启动时自动压过内置版本
-         mkdir -p files/usr/share/honk
-         wget -O files/usr/share/honk/geoip.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
-         wget -O files/usr/share/honk/geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-         ls -l files/usr/share/honk
+         # mihomo geodata 三件套烧入 /etc/nikki/run/(mihomo -d 工作目录,优先查找);
+         # 运行期 nikki 的 geox 自动更新(mixin.geox_auto_update,每周)刷新同路径
+         # 注意 MetaCubeX 的 geoip 用 metadb 格式,与 honk 时代的 Loyalsoldier dat 不同
+         mkdir -p files/etc/nikki/run
+         wget -O files/etc/nikki/run/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat
+         wget -O files/etc/nikki/run/geoip.metadb https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb
+         wget -O files/etc/nikki/run/Country.mmdb https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb
+         ls -l files/etc/nikki/run
 #############################测试代码####
 
       - name: Check Scripts
@@ -182,28 +184,9 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: honk build env (rust toolchain + bpf-linker)
-        if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
-        run: |
-          cd ./wrt/
-          # 包获取(官方 daeuniverse/openwrt-packages + honk 源码树)由 Packages.sh 的
-          # UPDATE_PACKAGE 统一管理,与原版第三方包方式一致;本步骤只准备主机构建环境
-          # Rust 工具链: honk-core 用 stable 1.100.0(rust-toolchain.toml),
-          # eBPF 子 crate 用 nightly-2026-10-20(crates/honk-ebpf/rust-toolchain.toml,需 rust-src+llvm-tools)
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
-          ~/.cargo/bin/rustup target add --toolchain 1.100.0 aarch64-unknown-linux-musl
-          ~/.cargo/bin/rustup toolchain install nightly-2026-10-20 --profile minimal --component rust-src,llvm-tools
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          # bpf-linker 预编译版(honk CI 同款 pins: .github/ci/pins.env)
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/bpf-linker.tar.zst \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v0.11.0/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          echo "10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450  /tmp/bpf-linker.tar.zst" | sha256sum -c -
-          zstd -dc /tmp/bpf-linker.tar.zst | tar -xf - -C ~/.cargo/bin
-          ~/.cargo/bin/bpf-linker --version
-          # honk 构建主机依赖: boring-sys 需要 cmake+libclang(bindgen),zstd 解压 bpf-linker
-          sudo -E apt -yqq install cmake libclang-dev clang llvm zstd
-
       - name: Custom Packages
+        # nikki/mihomo-meta 是预编译二进制包,无需 honk 时代的 Rust 工具链/bpf-linker
+        # 主机构建环境步骤(2026-12-28 移除,见 Scripts/Packages.sh 注释)
         run: |
           cd ./wrt/package/
 
@@ -230,33 +213,17 @@ jobs:
 
 #############################测试代码####
           
-      - name: Update honk Config/Geodata
+      - name: Update nikki Config
         if: env.WRT_DEVICE != 'jdcloud_re-cs-02'
         run: |
           cd ./wrt/
-          # honk 核心由官方包从源码构建(包获取见 Scripts/Packages.sh 的 UPDATE_PACKAGE),不再下预编译二进制
-          # config.dae 模板烧入 files/etc/honk/(包默认模板同路径,镜像打包时覆盖;
-          # 包内声明 conffile,sysupgrade 保配置升级时自动保留)。0600:含订阅凭据
-          mkdir -p files/etc/honk
-          install -m 600 $GITHUB_WORKSPACE/Config/honk-config.dae files/etc/honk/config.dae
-
-          # geodata 自动更新：脚本 + 定时任务（与 dat 烧录同条件，cs-02 不烧入）
-          # 脚本落 /etc/honk/，更新 dat 到 /usr/share/honk/（overlay），更新后重启 honk 生效
-          mkdir -p files/etc/honk files/etc/crontabs
-          cp $GITHUB_WORKSPACE/Scripts/update-geodata.sh files/etc/honk/update-geodata.sh
-          chmod +x files/etc/honk/update-geodata.sh
-          [ -f files/etc/crontabs/root ] || touch files/etc/crontabs/root
-          echo '30 4 * * * /etc/honk/update-geodata.sh >/dev/null 2>&1' >> files/etc/crontabs/root
-          # crontab 行烧两份:ROM 直烧 + uci-defaults 幂等补行。sysupgrade 保配置时
-          # OpenWrt 默认保留 /etc/crontabs/,旧文件恢复会盖掉 ROM 版(实测:升级后
-          # LuCI 计划任务里看不到 geodata 任务),99_honk_geodata 固件首启自动补回
+          # nikki 初始配置(白名单分流 + DNS 分流)以 uci-defaults 烧入:
+          # UCI 模板来自 Config/nikki-uci-defaults.sh(含订阅凭据,首启导入 /etc/config/nikki,
+          # sysupgrade 保配置自动保留),服务 enable 随固件首启生效
           mkdir -p files/etc/uci-defaults
-          cp $GITHUB_WORKSPACE/Scripts/99_honk_geodata files/etc/uci-defaults/99_honk_geodata
-          chmod +x files/etc/uci-defaults/99_honk_geodata
-
-          # init.d/honk 与 config.dae 模板由 package/honk 提供(config.dae 是 conffile)
-          #chmod 600 build_dir/target-*/root-*/etc/honk/config.dae
-          #ls -l build_dir/target-*/root-*/etc/honk/config.dae
+          install -m 755 $GITHUB_WORKSPACE/Config/nikki-uci-defaults.sh files/etc/uci-defaults/99_nikki_setup
+          # geodata 由上方 "Update nikki geodata" 步骤烧入 files/etc/nikki/run/,
+          # geox 自动更新(UCI mixin.geox_auto_update)每周刷新,无需 honk 时代的 cron 方案
 
 
 #############################测试代码####
@@ -331,7 +298,7 @@ jobs:
             高通IPQ60XX多机型精简固件包（DAEWRT-MINI）
             适用设备：${{env.WRT_DEVICE}}
             代码来自Davidtall、VIKINGYFY
-            适度精简，确保最大性能发挥，开启内核eBPF，honk透明代理吃鹅优选，建议1GB内存使用（京东云亚瑟为硬改1GB）
+            适度精简，确保最大性能发挥，开启内核eBPF，nikki(mihomo)透明代理吃鹅优选，建议1GB内存使用（京东云亚瑟为硬改1GB）
             京东云亚瑟AX1800 Pro刷机前请更换分区表和uboot,参考链接: https://www.right.com.cn/forum/thread-8402269-1-1.html；其余机型请参考各自的刷机教程            
             全系带开源硬件加速。
 
