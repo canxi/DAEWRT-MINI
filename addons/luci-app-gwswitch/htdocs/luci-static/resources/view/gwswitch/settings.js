@@ -22,7 +22,7 @@ return view.extend({
 		}).then(function() {
 			return fs.exec(GW_INIT, ['apply']);
 		}).then(function() {
-			ui.addNotification(null, E('p', {}, _('设置已保存并应用:分流配置已重新编译')), 'info');
+			ui.addNotification(null, E('p', {}, _('设置已保存并应用:策略路由已重建')), 'info');
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {}, _('保存/应用失败: %s').format(e.message ? e.message : e)), 'error');
 		});
@@ -31,13 +31,13 @@ return view.extend({
 	render: function() {
 		var self = this;
 		var m = new form.Map('gwswitch', null,
-			_('旁路网关地址等固定参数,设置一次后通常不再改动;日常查看与设备勾选请用「设备分流」标签页。修改后点下方「保存并应用」自动重编译 dnsmasq 分流配置。'));
+			_('旁路网关地址等固定参数,设置一次后通常不再改动;日常查看与设备勾选请用「设备分流」标签页。修改后点下方「保存并应用」自动重建策略路由。'));
 
 		var s = m.section(form.NamedSection, 'config', 'gwswitch', _('基本设置'));
 		s.addremove = false;
 
 		var o = s.option(form.Flag, 'enabled', _('启用网关分流'),
-			_('总开关;关闭并保存后自动清除 dnsmasq 分流配置,全部设备回归默认网关。也可在「设备分流」页顶部开关直接切换'));
+			_('总开关;关闭并保存后自动卸载策略路由,全部设备回归默认路径。也可在「设备分流」页顶部开关直接切换'));
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'gateway', _('旁路网关地址'),

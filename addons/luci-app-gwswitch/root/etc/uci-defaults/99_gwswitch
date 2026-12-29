@@ -2,6 +2,22 @@
 # 首次启动:启用 gwswitch 配置编译服务(开机时幂等 apply,与 gwswitch UCI 保持一致)
 [ -x /etc/init.d/gwswitch ] && /etc/init.d/gwswitch enable >/dev/null 2>&1
 
+# v2 策略路由:全局关闭 ICMP 重定向 —— 否则主路由会把清单设备"引导"直连旁路由,
+# 终端缓存该路由后取消勾选也继续走旁路,造成"去掉去不掉"
+mkdir -p /etc/sysctl.d
+cat > /etc/sysctl.d/99-gwswitch.conf <<'EOF'
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+EOF
+
+# cron 兜底(每 5 分钟):集合随租约/ARP 刷新;旁路 MAC 变化、规则丢失、
+# 随机 MAC 换 IP 后的残留清理,统一由 sync 处理
+CRON=/etc/crontabs/root
+touch "$CRON" 2>/dev/null
+grep -q '/etc/init.d/gwswitch sync' "$CRON" 2>/dev/null || \
+	echo '*/5 * * * * /etc/init.d/gwswitch sync' >> "$CRON"
+/etc/init.d/cron restart >/dev/null 2>&1
+
 # 清除 LuCI 菜单缓存,使新页面立即生效
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache /tmp/luci-modulecache.* >/dev/null 2>&1
 

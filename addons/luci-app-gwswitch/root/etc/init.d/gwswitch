@@ -1,32 +1,38 @@
 #!/bin/sh /etc/rc.common
-# gwswitch 网关分流
+# gwswitch 网关分流 v2 —— 主路由策略路由实现
 #
-# 按 MAC 把指定设备的 DHCP 网关/DNS 指向旁路网关。
-# 底层为 dnsmasq tag 机制(纯配置编译,无常驻进程):
-#   dhcp@host 'gwswitch'      list mac(设备清单,支持 OUI 通配 *) + list tag
-#                             -> dhcp-host=<macs>,set:gwswitch_tag,gwswitch
-#   dhcp@tag  'gwswitch_tag'  list dhcp_option
-#                             -> dhcp-option=tag:gwswitch_tag,3,<gw> / ,6,<dns>
-# 该生成形态与 meshtopo 的 meshctl-topology 解析兼容,
-# 拓扑页可直接观测设备实际网关。仅主路由(DHCP 所在机)实际生效。
+# v1(dnsmasq tag + 踢线)的问题:DHCP option 只在租约时刻下发,在线设备无推送通道,
+# 踢线/租约重置全是打补丁且 fire-and-forget 无回执。v2 改在主路由上按源 IP 做策略路由:
+#   1) MAC->IP:dnsmasq dhcp-script 钩子事件驱动维护 nft set(inet gwswitch/bypass_v4),
+#      apply 时从 DHCP 租约 + ARP 全量铺底,清单内固定 IP 直接入集;
+#   2) mangle/prerouting:集合内源 IP 打 fwmark 0x1;
+#   3) ip rule:fwmark 先查 main(suppress_prefixlength 0,局域网/VPN 等具体路由不被旁路),
+#      未命中具体路由才查表 100(default via 旁路网关);
+#   4) dstnat:集合内源 IP 的 53 端口重定向到旁路 DNS(等效 v1 option 6,且覆盖硬编码 DNS)。
+# 勾选/取消秒级生效,不踢线不等租约;已建立连接走完自然结束,新连接立即切换。
+# 防环路:旁路由把包转回主路由时(eth 源 MAC=旁路由)不打标,否则 旁路->主路由->旁路 死循环;
+#   ICMP 重定向会把终端引导直连旁路由导致"取消勾选失效",uci-defaults 已全局关闭 send_redirects。
+# 仅主路由(DHCP 所在机)实际生效;哑节点装包无副作用。
+# 清单"固定 IP"仍写 dhcp host 段(纯 IP 预留,不再打 tag)。
 
 START=20
 STOP=90
 
-GW_HOST_SEC="gwswitch"       # /etc/config/dhcp 内承载设备清单的 host 段(命名段)
-GW_TAG_SEC="gwswitch_tag"    # /etc/config/dhcp 内承载网关/DNS 选项的 tag 段(段名即 dnsmasq tag 名)
-DNSMASQ_CONF="/var/etc/dnsmasq.conf."
+TABLE="gwswitch"
+SETN="bypass_v4"
+MARK="0x1"
+PRI_SUP=100          # fwmark -> main(带 suppress_prefixlength 0)
+PRI_DIV=101          # fwmark -> 表 100(旁路默认路由)
+TBL=100
+DNSMASQ_D="/tmp/dnsmasq.d"
+STATE_F="/tmp/gwswitch_state"     # enabled/gateway/dns/bmac,供 lease 钩子快速判断
+MACS_F="/tmp/gwswitch_macs"       # 清单 MAC(小写,支持 aa:bb:cc:* 通配)
+NFT_F="/tmp/gwswitch.nft"
+LEASE_HOOK="/usr/bin/gwswitch-lease-hook"
+DHCP_RELOAD=0                     # 本轮 apply 是否需要 dnsmasq reload
 
 gw_log() {
 	logger -t gwswitch "$1"
-}
-
-# MAC 格式:6 段冒号分隔,每段 2 位 hex 或 *(OUI 通配,交 dnsmasq glob 匹配)
-gw_mac_valid() {
-	case "$1" in
-		[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]) return 0 ;;
-		*) return 1 ;;
-	esac
 }
 
 gw_ip_valid() {
@@ -45,7 +51,13 @@ EOF
 	return 0
 }
 
-# 读取 gwswitch UCI 到全局变量
+gw_mac_valid() {
+	case "$1" in
+		[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]:[0-9A-Fa-f*][0-9A-Fa-f*]) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 gw_conf() {
 	config_load gwswitch
 	config_get GW_ENABLED config enabled 0
@@ -54,258 +66,312 @@ gw_conf() {
 	[ -z "$GW_DNS" ] && GW_DNS="$GW_GW"
 }
 
-# 汇总 device 段 MAC 清单(去重、小写、跳过无效项并记日志)
-gw_macs() {
-	local MACS="" mac lower
-	device_cb() {
+gw_devices_count() {
+	local n=0 mac
+	count_cb() {
 		config_get mac "$1" mac ""
-		[ -n "$mac" ] || return 0
-		gw_mac_valid "$mac" || {
-			gw_log "跳过无效 MAC: $mac"
-			return 0
-		}
+		gw_mac_valid "$mac" && n=$((n + 1))
+		return 0
+	}
+	config_load gwswitch
+	config_foreach count_cb device
+	echo "$n"
+}
+
+# 清单 MAC 落盘(小写/去重),供 lease 钩子与 set 刷新做命中判断
+gw_write_macs() {
+	local mac lower
+	mac_cb() {
+		config_get mac "$1" mac ""
+		gw_mac_valid "$mac" || return 0
 		lower=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
-		case " $MACS " in
-			*" $lower "*) ;;
-			*) MACS="$MACS $lower" ;;
+		grep -qxF "$lower" "$MACS_F" || printf '%s\n' "$lower" >> "$MACS_F"
+	}
+	: > "$MACS_F"
+	config_load gwswitch
+	config_foreach mac_cb device
+}
+
+# 具体 MAC 是否命中清单(清单项支持 aa:bb:* 前缀通配,case 天然按 glob 匹配)
+gw_mac_hit() {
+	local m="$1" pat
+	[ -s "$MACS_F" ] || return 1
+	while read -r pat; do
+		[ -n "$pat" ] || continue
+		case "$m" in $pat) return 0 ;; esac
+	done < "$MACS_F"
+	return 1
+}
+
+# 探测旁路由 MAC(防环路规则需要):ping 唤醒 ARP 后取 neigh lladdr
+gw_probe_bmac() {
+	ping -c1 -W1 "$GW_GW" >/dev/null 2>&1
+	local mac
+	mac=$(ip neigh show "$GW_GW" 2>/dev/null | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}' | head -n1)
+	[ -n "$mac" ] || return 1
+	printf '%s' "$mac" | tr 'A-F' 'a-f'
+}
+
+gw_lan_dev() {
+	ip route get "$GW_GW" 2>/dev/null | grep -oE 'dev [^ ]+' | head -n1 | awk '{print $2}'
+}
+
+# 清理 v1 遗留:dnsmasq tag 双段 + 固定 IP host 段(幂等,有变更由 apply 统一 reload)
+gw_migrate_v1() {
+	uci -q delete dhcp.gwswitch
+	uci -q delete dhcp.gwswitch_tag
+	config_load dhcp
+	mig_cb() {
+		case "$1" in
+			gwswitch_d*) uci -q delete dhcp."$1" ;;
 		esac
 	}
-	config_foreach device_cb device
-	printf '%s' "$MACS"
+	config_foreach mig_cb host
 }
 
-gw_macs_count() {
-	set -- $1
-	echo "$#"
-}
-
-# dnsmasq 生成配置里是否已有期望的 tag 选项(编译成功校验)
-gw_compiled() {
-	local opt
-	opt=$(grep -h -m1 "^dhcp-option=tag:$GW_TAG_SEC,3," $DNSMASQ_CONF* 2>/dev/null)
-	[ "$opt" = "dhcp-option=tag:$GW_TAG_SEC,3,$GW_GW" ] || return 1
-	opt=$(grep -h -m1 "^dhcp-option=tag:$GW_TAG_SEC,6," $DNSMASQ_CONF* 2>/dev/null)
-	[ "$opt" = "dhcp-option=tag:$GW_TAG_SEC,6,$GW_DNS" ] || return 1
-	return 0
-}
-
-# 删除 dhcp 内两段并 reload,全部设备回归默认网关
-gw_cleanup() {
-	uci -q delete dhcp."$GW_HOST_SEC"
-	uci -q delete dhcp."$GW_TAG_SEC"
-	uci commit dhcp
-	/etc/init.d/dnsmasq reload >/dev/null 2>&1
-}
-
-apply() {
-	gw_conf
-
-	if [ "$GW_ENABLED" != "1" ]; then
-		gw_cleanup
-		gw_log "已禁用:清除分流配置,全部设备走默认网关"
-		return 0
-	fi
-
-	gw_ip_valid "$GW_GW" || {
-		gw_log "旁路网关地址无效('$GW_GW'),本次不改动 dnsmasq"
-		return 1
-	}
-	gw_ip_valid "$GW_DNS" || {
-		gw_log "旁路 DNS 地址无效('$GW_DNS'),本次不改动 dnsmasq"
-		return 1
-	}
-
-	local MACS
-	MACS=$(gw_macs)
-	[ "$(gw_macs_count "$MACS")" -gt 0 ] || {
-		gw_cleanup
-		gw_log "设备清单为空:清除分流配置,全部设备走默认网关"
-		return 0
-	}
-
-	# 重建 dhcp 内各段:先删后建保证幂等,历史残留选项不会累计。
-	# 清单设备按“是否填写固定 IP”分组:
-	#   填了 ip -> 每台独立 host 段(gwswitch_d+mac 去冒号,option ip 固定租约,同时打 tag 走旁路)
-	#   未填 ip -> 合入 gwswitch 主段(list mac 多台,仅打 tag 动态 IP)
-	local PLAIN="" FIX="" pair fmac fip sid n_plain=0 n_fix=0 used_ips=""
-
-	dev_group_cb() {
-		local m ip
-		config_get m "$1" mac ""
-		config_get ip "$1" ip ""
-		gw_mac_valid "$m" || return 0
-		m=$(printf '%s' "$m" | tr 'A-F' 'a-f')
-		if [ -n "$ip" ] && gw_ip_valid "$ip"; then
-			FIX="$FIX $m|$ip"
-		else
-			PLAIN="$PLAIN $m"
-		fi
-	}
-	config_foreach dev_group_cb device
-
-	uci -q delete dhcp."$GW_HOST_SEC"
-	config_load dhcp
+# 清单"固定 IP" -> dhcp host 段(纯 IP 预留;IP 重复时后一台覆盖前一台,不做降级判断)
+gw_fixed_hosts() {
+	local pair fmac fip sid
 	del_old_cb() {
 		case "$1" in
 			gwswitch_d*) uci -q delete dhcp."$1" ;;
 		esac
 	}
+	config_load dhcp
 	config_foreach del_old_cb host
 
-	if [ -n "$PLAIN" ]; then
-		uci set dhcp."$GW_HOST_SEC"=host
-		uci set dhcp."$GW_HOST_SEC".name='gwswitch'
-		for m in $PLAIN; do
-			uci add_list dhcp."$GW_HOST_SEC".mac="$m"
-			n_plain=$((n_plain + 1))
-		done
-		uci add_list dhcp."$GW_HOST_SEC".tag="$GW_TAG_SEC"
-	fi
-
-	for pair in $FIX; do
-		fmac=${pair%%|*}
-		fip=${pair##*|}
-		sid="gwswitch_d$(printf '%s' "$fmac" | tr -d ':')"
+	fix_cb() {
+		local m ip
+		config_get m "$1" mac ""
+		config_get ip "$1" ip ""
+		gw_mac_valid "$m" || return 0
+		m=$(printf '%s' "$m" | tr 'A-F' 'a-f')
+		gw_ip_valid "$ip" || return 0
+		sid="gwswitch_d$(printf '%s' "$m" | tr -d ':')"
 		uci set dhcp."$sid"=host
 		uci set dhcp."$sid".name='gwswitch'
-		uci add_list dhcp."$sid".mac="$fmac"
-		uci add_list dhcp."$sid".tag="$GW_TAG_SEC"
-		case " $used_ips " in
-			*" $fip "*)
-				gw_log "固定 IP $fip 重复($fmac 跳过固定,仅分流)"
-				;;
-			*)
-				uci set dhcp."$sid".ip="$fip"
-				used_ips="$used_ips $fip"
-				n_fix=$((n_fix + 1))
-				;;
-		esac
-	done
+		uci add_list dhcp."$sid".mac="$m"
+		uci set dhcp."$sid".ip="$ip"
+	}
+	config_load gwswitch
+	config_foreach fix_cb device
+}
 
-	uci -q delete dhcp."$GW_TAG_SEC"
-	uci set dhcp."$GW_TAG_SEC"=tag
-	uci add_list dhcp."$GW_TAG_SEC".dhcp_option="3,$GW_GW"
-	uci add_list dhcp."$GW_TAG_SEC".dhcp_option="6,$GW_DNS"
-
-	uci commit dhcp
-	/etc/init.d/dnsmasq reload >/dev/null 2>&1
-
-	if gw_compiled; then
-		gw_log "已下发 $(gw_macs_count "$MACS") 台设备(固定 IP $n_fix 台)-> 网关 $GW_GW / DNS $GW_DNS(新接入即时生效;已在线设备等待续租,或在页面点强制生效)"
-		return 0
-	else
-		gw_log "dnsmasq 配置编译校验失败,可手动执行 /etc/init.d/dnsmasq restart 兜底"
-		return 1
+# dnsmasq conf-dir 注入 dhcp-script 钩子(文件不变不触发 reload)
+gw_dnsmasq_hook() {
+	mkdir -p "$DNSMASQ_D"
+	local cur
+	cur=$(cat "$DNSMASQ_D/gwswitch.conf" 2>/dev/null)
+	if [ "$cur" != "dhcp-script=$LEASE_HOOK" ]; then
+		printf 'dhcp-script=%s\n' "$LEASE_HOOK" > "$DNSMASQ_D/gwswitch.conf"
+		DHCP_RELOAD=1
 	fi
 }
 
-# 对清单内在线无线终端踢线重连(deauth 后禁连期 0,立即重连即新 DHCP 请求,新网关立即生效)
-# 设备可能挂在 Mesh 哑节点(本机 hostapd 看不到),本机踢不到的设备经 meshtopo 心跳响应
-# 下发踢线指令(/tmp/gwswitch_kicks/<节点ip>),Agent 端 mesh-agent 解析响应后本地执行。
-kick() {
-	gw_conf
-	[ "$GW_ENABLED" = "1" ] || { gw_log "功能未启用,不执行踢线"; echo "kicked=-1"; echo "reason=disabled"; return 1; }
+gw_state_write() {
+	{
+		printf 'enabled=1\n'
+		printf 'gateway=%s\n' "$GW_GW"
+		printf 'dns=%s\n' "$GW_DNS"
+		printf 'bmac=%s\n' "$BMAC"
+	} > "$STATE_F"
+}
 
-	local MACS
-	MACS=$(gw_macs)
-	[ "$(gw_macs_count "$MACS")" -gt 0 ] || { gw_log "设备清单为空,无设备可踢"; echo "kicked=-1"; echo "reason=empty"; return 1; }
+# nft 规则集(原子 -f 加载;失败则整体不生效,由 apply 回退)
+gw_nft_install() {
+	{
+		printf 'table inet %s\n' "$TABLE"
+		printf 'delete table inet %s\n' "$TABLE"
+		printf 'table inet %s {\n' "$TABLE"
+		printf '\tset %s { type ipv4_addr; }\n' "$SETN"
+		printf '\tchain dstnat_pre {\n'
+		printf '\t\ttype nat hook prerouting priority -95; policy accept;\n'
+		printf '\t\tip saddr @%s udp dport 53 counter dnat ip to %s:53\n' "$SETN" "$GW_DNS"
+		printf '\t\tip saddr @%s tcp dport 53 counter dnat ip to %s:53\n' "$SETN" "$GW_DNS"
+		printf '\t}\n'
+		printf '\tchain mangle_pre {\n'
+		printf '\t\ttype filter hook prerouting priority -5; policy accept;\n'
+		printf '\t\tether saddr %s ip saddr @%s counter return\n' "$BMAC" "$SETN"
+		printf '\t\tip saddr @%s counter meta mark set %s\n' "$SETN" "$MARK"
+		printf '\t}\n'
+		printf '}\n'
+	} > "$NFT_F"
+	nft -f "$NFT_F"
+}
 
-	local obj json addr lower m hit=0 fwd=0 njson nnode hit_macs="" fwd_macs="" wired lease_reset=0 tmpf
-	mkdir -p /tmp/gwswitch_kicks
-	rm -f /tmp/gwswitch_kicks/*
+gw_rules_install() {
+	while ip rule del priority $PRI_SUP 2>/dev/null; do :; done
+	while ip rule del priority $PRI_DIV 2>/dev/null; do :; done
+	ip rule add priority $PRI_SUP fwmark $MARK table main suppress_prefixlength 0
+	ip rule add priority $PRI_DIV fwmark $MARK table $TBL
+	ip route replace default via "$GW_GW" dev "$LANDEV" table $TBL
+}
 
-	# 本机 AP 上的客户端直接踢(hostapd ubus get_clients 的 clients 为字典,key 即 MAC,
-	# 直接正则提取,不依赖 jsonfilter 的数组遍历)
-	for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
-		json=$(ubus call "$obj" get_clients 2>/dev/null) || continue
-		for addr in $(printf '%s' "$json" | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}'); do
-			lower=$(printf '%s' "$addr" | tr 'A-F' 'a-f')
-			for m in $MACS; do
-				[ "$lower" = "$m" ] || continue
-				ubus call "$obj" del_client "{\"addr\":\"$addr\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1 \
-					&& hit=$((hit + 1))
-				hit_macs="$hit_macs $lower"
-			done
-		done
+# 全量刷新集合:DHCP 租约 + ARP(在线静态 IP 设备) + 清单固定 IP
+gw_set_refresh() {
+	nft flush set inet "$TABLE" "$SETN" 2>/dev/null
+	local IPS="" expiry mac ip host cid aip aflags amac rest list=""
+
+	# 清单固定 IP 直接入集(设备尚未请求 DHCP 也能即刻分流)
+	fip_cb() {
+		local m fip
+		config_get m "$1" mac ""
+		config_get fip "$1" ip ""
+		gw_mac_valid "$m" || return 0
+		gw_ip_valid "$fip" || return 0
+		[ "$fip" = "$GW_GW" ] && return 0
+		case " $IPS " in *" $fip "*) ;; *) IPS="$IPS $fip" ;; esac
+	}
+	config_load gwswitch
+	config_foreach fip_cb device
+
+	while read -r expiry mac ip host cid; do
+		[ -n "$mac" ] || continue
+		mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+		gw_mac_hit "$mac" || continue
+		gw_ip_valid "$ip" || continue
+		[ "$ip" = "$GW_GW" ] && continue
+		case " $IPS " in *" $ip "*) ;; *) IPS="$IPS $ip" ;; esac
+	done < /tmp/dhcp.leases 2>/dev/null
+
+	while read -r aip hw aflags amac rest; do
+		case "$amac" in *:*:*) ;; *) continue ;; esac
+		[ "$aflags" = "0x0" ] && continue
+		amac=$(printf '%s' "$amac" | tr 'A-F' 'a-f')
+		gw_mac_hit "$amac" || continue
+		gw_ip_valid "$aip" || continue
+		[ "$aip" = "$GW_GW" ] && continue
+		case " $IPS " in *" $aip "*) ;; *) IPS="$IPS $aip" ;; esac
+	done < /proc/net/arp 2>/dev/null
+
+	for ip in $IPS; do
+		list="${list:+$list, }$ip"
 	done
-
-	# 其余设备:按 meshtopo 心跳数据定位所在节点,写入踢线指令文件(由心跳响应下发);
-	# 命中即止(一台终端只会关联在一个 AP 上,多发无益)
-	for m in $MACS; do
-		for njson in /tmp/meshtopo/nodes/*.json; do
-			[ -f "$njson" ] || continue
-			grep -qi "$m" "$njson" 2>/dev/null || continue
-			nnode=$(jsonfilter -s "$(cat "$njson")" -e '@.ip' 2>/dev/null)
-			[ -n "$nnode" ] || continue
-			printf '%s\n' "$m" >> "/tmp/gwswitch_kicks/$nnode"
-			fwd=$((fwd + 1))
-			fwd_macs="$fwd_macs $m"
-			break
-		done
-	done
-
-	# 有线/离线/不可达设备:hostapd 踢不到,del_client/转发都覆盖不了——
-	# 统一重置租约(删除租约行并重启 dnsmasq):设备下次 DHCP 交互(renew/重连)时
-	# 被要求重新 DISCOVER,按当前 tag 配置拿到新网关;配合 1h 租约(50% 时刻续租),
-	# 有线设备最迟约 30 分钟生效,重连/续租立即生效;离线设备上线即生效。
-	local lease_reset=0 tmpf
-
-	wired=""
-	for m in $MACS; do
-		case " $hit_macs $fwd_macs " in
-			*" $m "*) continue ;;
-		esac
-		wired="$wired $m"
-	done
-
-	if [ -n "$wired" ]; then
-		tmpf=/tmp/dhcp.leases.gwswitch
-		cp /tmp/dhcp.leases "$tmpf" 2>/dev/null || tmpf=""
-		if [ -n "$tmpf" ]; then
-			for m in $wired; do
-				grep -iv " $m " "$tmpf" > "$tmpf.new" 2>/dev/null && mv "$tmpf.new" "$tmpf" \
-					&& lease_reset=$((lease_reset + 1))
-			done
-			mv "$tmpf" /tmp/dhcp.leases 2>/dev/null
-			/etc/init.d/dnsmasq restart >/dev/null 2>&1
-			gw_log "有线/离线设备的租约已重置($lease_reset 台): 下次续租/重连即按新网关生效(租约 1h,最迟约 30 分钟);如需立即生效请在设备上执行 ipconfig /renew"
-		fi
-	fi
-
-	if [ "$fwd" -gt 0 ]; then
-		gw_log "踢线完成: 本机 $hit 台已断开,转发 $fwd 台踢线指令到节点(心跳下发,数秒内生效)"
-		echo "kicked=$hit"
-		echo "forwarded=$fwd"
-	else
-		gw_log "踢线完成: $hit 台设备已断开,重连后将按新网关重新获取配置"
-		echo "kicked=$hit"
-		echo "forwarded=0"
-	fi
-	echo "reset=$lease_reset"
+	[ -n "$list" ] && nft add element inet "$TABLE" "$SETN" { $list } >/dev/null 2>&1
 	return 0
 }
 
-# 独立运行模式(不依赖 meshtopo):输出与 meshctl-topology 同构的设备 JSON,
-# LuCI 前端直接消费本命令,无需 meshtopo。
-# 数据源:DHCP 租约全量为权威(ip/设备名/在线状态——设备重新获取 IP 后租约立即更新,
-# 避免 ARP stale 旧记录导致显示不实时);ARP 表仅补录租约外设备(静态 IP/下级路由)。
+gw_verify() {
+	nft list table inet "$TABLE" >/dev/null 2>&1 || return 1
+	nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -q "meta mark set $MARK" || return 1
+	ip rule show 2>/dev/null | grep -q " fwmark $MARK table $TBL" || return 1
+	ip route show table $TBL 2>/dev/null | grep -q '^default' || return 1
+	return 0
+}
+
+gw_teardown() {
+	rm -f "$DNSMASQ_D/gwswitch.conf"
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	nft list table inet "$TABLE" >/dev/null 2>&1 && nft delete table inet "$TABLE" >/dev/null 2>&1
+	while ip rule del priority $PRI_SUP 2>/dev/null; do :; done
+	while ip rule del priority $PRI_DIV 2>/dev/null; do :; done
+	ip route flush table $TBL >/dev/null 2>&1
+	rm -f "$STATE_F" "$MACS_F" "$NFT_F"
+}
+
+apply() {
+	gw_conf
+	gw_migrate_v1
+
+	if [ "$GW_ENABLED" != "1" ]; then
+		gw_teardown
+		gw_log "已禁用:策略路由已卸载,全部流量走默认路径"
+		return 0
+	fi
+
+	gw_ip_valid "$GW_GW" || {
+		gw_log "旁路网关地址无效('$GW_GW'),本次不改动"
+		return 1
+	}
+	gw_ip_valid "$GW_DNS" || {
+		gw_log "旁路 DNS 地址无效('$GW_DNS'),本次不改动"
+		return 1
+	}
+	local lanip
+	lanip=$(uci -q get network.lan.ipaddr 2>/dev/null)
+	[ "$GW_GW" = "$lanip" ] && {
+		gw_log "旁路网关不能是本机 LAN IP($lanip)"
+		return 1
+	}
+
+	gw_write_macs
+	[ -s "$MACS_F" ] || {
+		gw_teardown
+		gw_log "设备清单为空:策略路由已卸载,全部流量走默认路径"
+		return 0
+	}
+
+	BMAC=$(gw_probe_bmac) || {
+		gw_log "旁路由 $GW_GW 不可达(取不到 MAC),本次不改动"
+		return 1
+	}
+	LANDEV=$(gw_lan_dev)
+	[ -n "$LANDEV" ] || {
+		gw_log "无法确定通往旁路由的接口,本次不改动"
+		return 1
+	}
+
+	# ICMP 重定向必须关:否则终端被引导直连旁路由,取消勾选后依然走旁路
+	sysctl -q -w net.ipv4.conf.all.send_redirects=0 2>/dev/null
+	sysctl -q -w net.ipv4.conf.default.send_redirects=0 2>/dev/null
+
+	gw_fixed_hosts
+	gw_dnsmasq_hook
+	if uci -q changes dhcp 2>/dev/null | grep -q . || [ "$DHCP_RELOAD" = 1 ]; then
+		uci commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1
+		DHCP_RELOAD=0
+	fi
+
+	gw_state_write
+	if gw_nft_install && gw_rules_install; then
+		gw_set_refresh
+		if gw_verify; then
+			gw_log "策略路由已生效:旁路 $GW_GW / DNS $GW_DNS(旁路 MAC $BMAC,经 $LANDEV),清单 $(gw_devices_count) 台;新建连接立即走旁路,已建立连接走完自然结束"
+			return 0
+		fi
+		gw_log "策略路由安装校验失败,已回退关闭(内核可能不支持 ether 匹配,详见 /tmp/gwswitch.nft)"
+		gw_teardown
+		return 1
+	fi
+	gw_log "nft/ip rule 安装失败,已回退关闭"
+	gw_teardown
+	return 1
+}
+
+# 定时兜底(cron 每 5 分钟):集合随租约/ARP 刷新;旁路 MAC 变化或规则丢失才触发全量重装
+sync() {
+	gw_conf
+	[ "$GW_ENABLED" = "1" ] || return 0
+	nft list table inet "$TABLE" >/dev/null 2>&1 || { apply; return 0; }
+	[ -s "$MACS_F" ] || { apply; return 0; }
+	local prev bmac
+	prev=$(sed -n 's/^bmac=//p' "$STATE_F" 2>/dev/null)
+	bmac=$(gw_probe_bmac) || {
+		gw_log "sync: 旁路由 $GW_GW 不可达,保持现状"
+		return 1
+	}
+	[ "$bmac" != "$prev" ] && { apply; return 0; }
+	gw_set_refresh
+	ip rule show 2>/dev/null | grep -q " fwmark $MARK table $TBL" || gw_rules_install
+	return 0
+}
+
+# 输出与 meshctl-topology 同构的设备 JSON,额外带 live 字段:
+# live=1 表示该设备当前 IP 真实在 nft 分流集合里(运行态实测,非配置推导)
 devices() {
 	gw_conf
 
-	local MACS
-	MACS=$(gw_macs)
+	local nft_ok=0
+	nft list table inet "$TABLE" >/dev/null 2>&1 && nft_ok=1
 
-	local compiled=0
-	gw_compiled && compiled=1
-
-	local seen="" aip hw aflags amac expiry mac ip host hostclean online first=1 gw now
+	local seen="" aip hw aflags amac expiry mac ip host hostclean online live first=1 now
 	now=$(date +%s)
 
 	printf '{"main":{"name":"%s","detail":[' \
 		"$(uci -q get system.@system[0].hostname 2>/dev/null || printf router)"
 
-	# 1) DHCP 租约全量(权威骨架);在线性查 ARP 表(任一记录活跃即在线);
-	#    租约有效期内不标离线,过期且 ARP 无活跃记录才标离线租约
+	# 1) DHCP 租约全量(权威骨架);在线性查 ARP 表(任一记录活跃即在线)
 	while read -r expiry mac ip host cid; do
 		[ -n "$mac" ] || continue
 		mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
@@ -329,18 +395,16 @@ devices() {
 			online=1
 		fi
 
-		gw=""
-		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
-			case " $MACS " in
-				*" $mac "*) gw="$GW_GW" ;;
-			esac
-		}
+		live=0
+		[ "$nft_ok" = 1 ] && [ "$GW_ENABLED" = "1" ] \
+			&& nft get element inet "$TABLE" "$SETN" { "$ip" } >/dev/null 2>&1 \
+			&& live=1
 
 		[ "$first" = 1 ] || printf ','
 		first=0
 
-		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"%s","observed":"0","online":"%s","src":"lease"}' \
-			"$mac" "$ip" "$hostclean" "$gw" "$online"
+		printf '{"mac":"%s","ip":"%s","name":"%s","signal":"","node":"","gw":"","live":"%s","observed":"0","online":"%s","src":"lease"}' \
+			"$mac" "$ip" "$hostclean" "$live" "$online"
 	done < /tmp/dhcp.leases 2>/dev/null
 
 	# 2) ARP 补录(租约外设备:静态 IP/下级路由/虚拟接口);Flags=0x0 视为不活跃
@@ -359,18 +423,16 @@ devices() {
 		online=1
 		[ "$aflags" = "0x0" ] && online=0
 
-		gw=""
-		[ "$compiled" = 1 ] && [ "$GW_ENABLED" = "1" ] && {
-			case " $MACS " in
-				*" $amac "*) gw="$GW_GW" ;;
-			esac
-		}
+		live=0
+		[ "$nft_ok" = 1 ] && [ "$GW_ENABLED" = "1" ] \
+			&& nft get element inet "$TABLE" "$SETN" { "$aip" } >/dev/null 2>&1 \
+			&& live=1
 
 		[ "$first" = 1 ] || printf ','
 		first=0
 
-		printf '{"mac":"%s","ip":"%s","name":"","signal":"","node":"","gw":"%s","observed":"0","online":"%s","src":"arp"}' \
-			"$amac" "$aip" "$gw" "$online"
+		printf '{"mac":"%s","ip":"%s","name":"","signal":"","node":"","gw":"","live":"%s","observed":"0","online":"%s","src":"arp"}' \
+			"$amac" "$aip" "$live" "$online"
 	done < /proc/net/arp
 
 	printf ']}}'
@@ -378,20 +440,24 @@ devices() {
 
 status() {
 	gw_conf
-	local MACS
-	MACS=$(gw_macs)
 	echo "enabled=$GW_ENABLED"
 	echo "gateway=${GW_GW:-}"
 	echo "dns=${GW_DNS:-}"
-	echo "devices=$(gw_macs_count "$MACS")"
-	if [ "$GW_ENABLED" = "1" ] \
-		&& [ "$(gw_macs_count "$MACS")" -gt 0 ] \
-		&& gw_ip_valid "$GW_GW" \
-		&& gw_compiled; then
-		echo "compiled=1"
-	else
-		echo "compiled=0"
+	echo "devices=$(gw_devices_count)"
+
+	local nft=0 rule=0 members=0 bmac=""
+	nft list table inet "$TABLE" >/dev/null 2>&1 && nft=1
+	if [ "$nft" = 1 ]; then
+		nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -q "meta mark set $MARK" && rule=1
+		members=$(nft list set inet "$TABLE" "$SETN" 2>/dev/null \
+			| grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | sort -u | wc -l)
+		bmac=$(sed -n 's/^bmac=//p' "$STATE_F" 2>/dev/null)
 	fi
+	echo "nft=$nft"
+	echo "rule=$rule"
+	echo "members=$members"
+	echo "bmac=$bmac"
+	echo "nft_ready=$(( nft && rule ))"
 	return 0
 }
 
@@ -400,17 +466,16 @@ start() {
 }
 
 stop() {
-	gw_cleanup
-	gw_log "已停止:恢复默认网关下发"
+	gw_teardown
+	gw_log "已停止:策略路由已卸载,恢复默认路径"
 }
 
 restart() {
 	apply
 }
 
-EXTRA_COMMANDS="apply status kick devices"
+EXTRA_COMMANDS="apply sync devices status"
 EXTRA_HELP=" \
-	apply	重建 dnsmasq tag 配置并 reload
-	status	输出当前配置与编译状态
-	kick	踢线强制清单内在线设备重连(立即应用新网关)
-	devices	输出在线设备 JSON(DHCP 租约+ARP,独立模式供 LuCI 使用)"
+	apply	全量重建:迁移 v1 段 + dhcp-script 钩子 + nft 规则 + ip rule + 集合铺底
+	sync	定时兜底:刷新集合;旁路 MAC 变化/规则丢失才全量重装
+	devices	输出在线设备 JSON(DHCP 租约+ARP,含 live 实测字段,供 LuCI 使用)"

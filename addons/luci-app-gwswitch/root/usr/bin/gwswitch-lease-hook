@@ -1,0 +1,39 @@
+#!/bin/sh
+# gwswitch dnsmasq dhcp-script 钩子(v2 策略路由)
+# dnsmasq 每次租约事件同步调用: <action> <mac> <ip> [hostname] [clientid]
+#   add/old -> MAC 命中清单则把 IP 加入 nft set(inet gwswitch/bypass_v4):
+#              设备获取/续租 IP 的瞬间即被分流,无需踢线;dnsmasq 启动时对存量租约
+#              逐条回调 "old",nft 规则已在位时可自动补齐集合。
+#   del     -> 原租约 MAC 命中清单才移除 IP(防止其他设备复用 IP 时误删)。
+# 性能约束:dnsmasq 同步调用,必须快 —— 只做文件判断 + nft 元素操作。
+# MAC 随机化重连导致旧 IP 残留、清单移除等,由 cron sync(/etc/init.d/gwswitch sync)兜底。
+
+[ -f /tmp/gwswitch_state ] || exit 0
+[ -n "$2" ] || exit 0
+[ -n "$3" ] || exit 0
+
+# IP 仅允许数字/点(防注入,也过滤残缺参数)
+case "$3" in *[!0-9.]*) exit 0 ;; esac
+
+command -v nft >/dev/null 2>&1 || exit 0
+nft list table inet gwswitch >/dev/null 2>&1 || exit 0
+
+mac=$(printf '%s' "$2" | tr 'A-F' 'a-f')
+ip=$(printf '%s' "$3")
+
+hit=0
+while read -r pat; do
+	[ -n "$pat" ] || continue
+	case "$mac" in $pat) hit=1; break ;; esac
+done < /tmp/gwswitch_macs 2>/dev/null
+[ "$hit" = 1 ] || exit 0
+
+case "$1" in
+	add|old)
+		nft add element inet gwswitch bypass_v4 { "$ip" } >/dev/null 2>&1
+		;;
+	del)
+		nft delete element inet gwswitch bypass_v4 { "$ip" } >/dev/null 2>&1
+		;;
+esac
+exit 0
