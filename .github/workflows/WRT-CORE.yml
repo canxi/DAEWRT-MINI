@@ -220,8 +220,10 @@ jobs:
           # nikki 初始配置(白名单分流 + DNS 分流)以 uci-defaults 烧入:
           # UCI 模板来自 Config/nikki-uci-defaults.sh(含订阅凭据,首启导入 /etc/config/nikki,
           # sysupgrade 保配置自动保留),服务 enable 随固件首启生效
-          mkdir -p files/etc/uci-defaults
+          mkdir -p files/etc/uci-defaults files/etc/nikki
           install -m 755 $GITHUB_WORKSPACE/Config/nikki-uci-defaults.sh files/etc/uci-defaults/99_nikki_setup
+          # PT 站点规则集 provider 混入文件(UCI mixin.mixin_file_content=1 加载 /etc/nikki/mixin.yaml)
+          install -m 644 $GITHUB_WORKSPACE/Config/nikki-mixin.yaml files/etc/nikki/mixin.yaml
           # geodata 由上方 "Update nikki geodata" 步骤烧入 files/etc/nikki/run/,
           # geox 自动更新(UCI mixin.geox_auto_update)每周刷新,无需 honk 时代的 cron 方案
 

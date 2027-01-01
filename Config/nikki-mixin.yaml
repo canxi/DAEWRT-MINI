@@ -1,0 +1,12 @@
+# nikki 混入文件(mixin.mixin_file_content=1 时由 /etc/init.d/nikki 合并)
+# PT 站点域名由上游 goukey/mihomo-pt-ruleset 每周维护,本地零维护;
+# UCI 中 r_pt(rule-set:PT → DIRECT)、dnspt(rule-set:PT → 国内 DoH)、
+# fake_ip_filters(rule-set:PT) 引用此 provider
+rule-providers:
+  PT:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/goukey/mihomo-pt-ruleset/main/ruleset/PT.mrs
+    path: ./ruleset/PT.mrs
+    interval: 86400

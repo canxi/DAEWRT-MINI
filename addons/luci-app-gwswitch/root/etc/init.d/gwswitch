@@ -179,6 +179,9 @@ gw_state_write() {
 
 # nft 规则集(原子 -f 加载;失败则整体不生效,由 apply 回退)
 gw_nft_install() {
+	local lanip
+	lanip=$(uci -q get network.lan.ipaddr 2>/dev/null); lanip=${lanip%%/*}
+	[ -n "$lanip" ] || return 1
 	{
 		printf 'table inet %s\n' "$TABLE"
 		printf 'delete table inet %s\n' "$TABLE"
@@ -188,6 +191,11 @@ gw_nft_install() {
 		printf '\t\ttype nat hook prerouting priority -95; policy accept;\n'
 		printf '\t\tip saddr @%s udp dport 53 counter dnat ip to %s:53\n' "$SETN" "$GW_DNS"
 		printf '\t\tip saddr @%s tcp dport 53 counter dnat ip to %s:53\n' "$SETN" "$GW_DNS"
+		printf '\t}\n'
+		printf '\tchain srcnat_post {\n'
+		printf '\t\ttype nat hook postrouting priority srcnat; policy accept;\n'
+		printf '\t\tip saddr @%s ip daddr %s udp dport 53 snat ip to %s\n' "$SETN" "$GW_DNS" "$lanip"
+		printf '\t\tip saddr @%s ip daddr %s tcp dport 53 snat ip to %s\n' "$SETN" "$GW_DNS" "$lanip"
 		printf '\t}\n'
 		printf '\tchain mangle_pre {\n'
 		printf '\t\ttype filter hook prerouting priority -5; policy accept;\n'
@@ -253,8 +261,8 @@ gw_set_refresh() {
 
 gw_verify() {
 	nft list table inet "$TABLE" >/dev/null 2>&1 || return 1
-	nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -q "meta mark set $MARK" || return 1
-	ip rule show 2>/dev/null | grep -q " fwmark $MARK table $TBL" || return 1
+	nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -Eq "meta mark set 0x0*1" || return 1
+	ip rule show 2>/dev/null | grep -Eq " fwmark 0x0*1 (lookup|table) $TBL" || return 1
 	ip route show table $TBL 2>/dev/null | grep -q '^default' || return 1
 	return 0
 }
@@ -288,7 +296,7 @@ apply() {
 		return 1
 	}
 	local lanip
-	lanip=$(uci -q get network.lan.ipaddr 2>/dev/null)
+	lanip=$(uci -q get network.lan.ipaddr 2>/dev/null); lanip=${lanip%%/*}
 	[ "$GW_GW" = "$lanip" ] && {
 		gw_log "旁路网关不能是本机 LAN IP($lanip)"
 		return 1
@@ -353,7 +361,7 @@ sync() {
 	}
 	[ "$bmac" != "$prev" ] && { apply; return 0; }
 	gw_set_refresh
-	ip rule show 2>/dev/null | grep -q " fwmark $MARK table $TBL" || gw_rules_install
+	ip rule show 2>/dev/null | grep -Eq " fwmark 0x0*1 (lookup|table) $TBL" || gw_rules_install
 	return 0
 }
 
@@ -448,7 +456,7 @@ status() {
 	local nft=0 rule=0 members=0 bmac=""
 	nft list table inet "$TABLE" >/dev/null 2>&1 && nft=1
 	if [ "$nft" = 1 ]; then
-		nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -q "meta mark set $MARK" && rule=1
+		nft list chain inet "$TABLE" mangle_pre 2>/dev/null | grep -Eq "meta mark set 0x0*1" && rule=1
 		members=$(nft list set inet "$TABLE" "$SETN" 2>/dev/null \
 			| grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | sort -u | wc -l)
 		bmac=$(sed -n 's/^bmac=//p' "$STATE_F" 2>/dev/null)

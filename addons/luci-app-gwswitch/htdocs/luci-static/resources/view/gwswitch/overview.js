@@ -31,9 +31,9 @@ function macValid(mac) {
 	return /^(?:[0-9a-fA-F*]{2}:){5}[0-9a-fA-F*]{2}$/.test(mac || '');
 }
 
-/* 本 LuCI 的 Map 保存按钮由主题渲染且走 form.js 内部流程(无 cb 钩子、不调 handleSaveApply),
- * 因此勾选差异用自绘按钮驱动:parse 收集 UI 值 -> applyCheckboxes 落 UCI 增删 ->
- * uci.save 写暂存 -> changes.apply 落盘 -> init.d apply 重编译 -> 刷新 */
+/* 关闭 Map 主题自带保存按钮(其流程不触发 init.d apply),全页统一用自绘「保存并应用」:
+ * parse 收集 UI 值 -> applyCheckboxes 落 UCI 增删 -> uci.save 写暂存 ->
+ * changes.apply 落盘 -> init.d apply 重编译 -> 刷新 */
 
 return view.extend({
 	load: function() {
@@ -70,6 +70,7 @@ return view.extend({
 					gw: d.gw || '',
 					observed: d.observed === '1',
 					online: d.online || '',
+					live: d.live || '',
 					src: d.src || '',
 					node: node || ''
 				});
@@ -134,9 +135,9 @@ return view.extend({
 		this.pending = {};
 	},
 
-	/* 勾选保存:parse 收集 UI 值 -> UCI 增删(勾=入清单+备注设备名/IP,取消=移除) -> 写暂存 ->
+	/* 全页保存:parse 收集 UI 值 -> 勾选差异落 UCI(勾=入清单+备注,取消=移除) -> 写暂存 ->
 	 * 落盘 -> init.d apply 重建策略路由 -> 刷新状态/设备表/清单 */
-	handleSaveCheckboxes: function(ev) {
+	handleSaveApply: function(ev) {
 		var self = this;
 
 		return self._map.parse().then(function() {
@@ -235,15 +236,15 @@ return view.extend({
 					E('span', { 'style': valStyle },
 						gwIp ? (gwIp + (st.dns && st.dns !== gwIp ? ' / ' + st.dns : '')) : '-')
 				]),
-				E('div', { 'style': cardStyle }, [
-					E('span', { 'style': labelStyle }, _('分流设备')),
-					E('span', { 'style': valStyle }, _('%s 台').format(devCount))
-				]),
+			E('div', { 'style': cardStyle }, [
+				E('span', { 'style': labelStyle }, _('分流设备')),
+				E('span', { 'style': valStyle }, _('%s 台').format(devCount))
+			]),
 			E('div', { 'style': cardStyle }, [
 				E('span', { 'style': labelStyle }, _('策略路由')),
 				E('span', { 'style': valStyle }, stateTxt)
 			])
-			])
+		])
 		]);
 	},
 
@@ -373,12 +374,12 @@ return view.extend({
 
 		var statusNode = self.buildStatusStrip(st);
 
-		var actionNode = E('div', { 'class': 'cbi-page-actions' }, [
+		var actionNode = E('div', { 'class': 'cbi-page-actions', 'style': 'display:flex;gap:8px;align-items:center' }, [
 			E('button', {
 				'class': 'cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(self, 'handleSaveCheckboxes')
-			}, _('保存勾选并应用')),
-			' ',
+				'title': _('保存在线设备勾选与下方分流清单的全部改动,并重建策略路由'),
+				'click': ui.createHandlerFn(self, 'handleSaveApply')
+			}, _('保存并应用')),
 			E('button', {
 				'class': 'cbi-button',
 				'click': ui.createHandlerFn(self, 'refreshDevices')
@@ -405,8 +406,7 @@ return view.extend({
 				})
 			]),
 			E('div', { 'class': 'cbi-map-descr', 'style': 'opacity:.75;margin-bottom:2px' },
-				_('勾选"走旁路"后点「保存勾选并应用」:策略路由秒级生效,设备的新建连接立即经旁路转发,无需踢线、不等租约;已建立的连接走完自然结束。取消勾选立即回归默认路径。"旁路状态"列为运行态实测。')),
-			actionNode,
+				_('勾选「走旁路」后点上方「保存并应用」即秒级生效;「旁路状态」为运行态实测。')),
 			devTable
 				|| E('div', { 'class': 'cbi-map-descr' },
 					_('未获取到设备数据。设备表来自 DHCP 租约与 ARP 表(/etc/init.d/gwswitch devices);' +
@@ -414,7 +414,12 @@ return view.extend({
 		]);
 
 		var m1 = new form.Map('gwswitch', null,
-			_('勾选设备走旁路后点上方「保存勾选并应用」即秒级生效(策略路由,主路由按源 IP 改道,无需踢线);旁路网关地址等固定参数请切到「基本设置」标签页。'));
+			_('主路由按源 IP 策略改道,网关仍为主路由;旁路网关等固定参数在「基本设置」标签页。'));
+
+		/* 关闭 Map 主题自带保存按钮,避免与上方「保存并应用」重复且漏掉 init.d apply */
+		m1.handleSaveApply = null;
+		m1.handleSave = null;
+		m1.handleReset = null;
 
 		var ds = m1.section(form.GridSection, 'device', _('分流设备清单'),
 			_('离线设备手动添加(支持 OUI 通配);在线勾选保存后自动同步到这里,备注自动取设备名。"固定 IP"填写后该设备 DHCP 固定此 IP 并参与分流(建议避开 .100-249 动态池)。'));
@@ -441,7 +446,6 @@ return view.extend({
 		o.datatype = 'ip4addr';
 		o.rmempty = true;
 
-		/* 勾选保存走自绘「保存勾选并应用」按钮(handleSaveCheckboxes),主题保存按钮仍用于清单行手动增删 */
 		this._map = m1;
 
 		poll.add(L.bind(self.refreshDevices, self), 10);
@@ -449,6 +453,7 @@ return view.extend({
 		return m1.render().then(function(node) {
 			return E('div', {}, [
 				statusNode,
+				actionNode,
 				topoNode,
 				E('div', { 'id': 'gwswitch-list' }, [ node ])
 			]);

@@ -12,8 +12,8 @@ return view.extend({
 		return uci.load('gwswitch');
 	},
 
-	/* 本 LuCI 的 Map 保存按钮由主题渲染且走 form.js 内部流程(无 cb 钩子),不会挂我们的 init.d apply,
-	 * 因此用自绘按钮:parse 收集 UI 值 -> uci.save 写暂存 -> changes.apply 落盘 -> init.d apply 重编译 */
+	/* 关闭 Map 主题自带保存按钮,统一用自绘按钮:parse 收集 UI 值 -> uci.save 写暂存 ->
+	 * changes.apply 落盘 -> init.d apply 重编译 */
 	handleSaveSettings: function(ev) {
 		return this._map.parse().then(function() {
 			return uci.save();
@@ -31,7 +31,12 @@ return view.extend({
 	render: function() {
 		var self = this;
 		var m = new form.Map('gwswitch', null,
-			_('旁路网关地址等固定参数,设置一次后通常不再改动;日常查看与设备勾选请用「设备分流」标签页。修改后点下方「保存并应用」自动重建策略路由。'));
+			_('旁路网关地址等固定参数,设置一次后通常不再改动;日常查看与设备勾选请用「设备分流」标签页。'));
+
+		/* 关闭 Map 主题自带保存按钮,避免与下方「保存并应用」重复且漏掉 init.d apply */
+		m.handleSaveApply = null;
+		m.handleSave = null;
+		m.handleReset = null;
 
 		var s = m.section(form.NamedSection, 'config', 'gwswitch', _('基本设置'));
 		s.addremove = false;
